@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use crossterm::style::Color;
-use sketch_core::{DaemonSnapshot, IpcClient, IpcRequest};
 use serde::Serialize;
+use sketch_core::{DaemonSnapshot, IpcClient, IpcRequest};
 
 use crate::render::{Table, bold, paint};
 

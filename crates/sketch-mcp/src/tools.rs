@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use sketch_core::{
-    AtspiActionRequest, AtspiTreeRequest, CaptureRequest, KeyboardActionRequest,
-    MouseActionRequest, NiriActionSpec, VirtualCameraRequest,
-};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sketch_core::{
+    AtspiActionRequest, AtspiTreeRequest, CaptureRequest, KeyboardActionRequest,
+    MouseActionRequest, NiriActionSpec, VirtualCameraRequest,
+};
 
 pub const SPEAK: &str = "speak";
 pub const VOICE_STATUS: &str = "voice_status";

@@ -9,8 +9,8 @@ use std::path::Path;
 use rmcp::ServiceExt;
 
 pub use install::{Clients, InstallOptions, InstallReport, default_command, install};
-pub use sketch_core::SERVER_NAME;
 pub use server::NcuMcp;
+pub use sketch_core::SERVER_NAME;
 
 /// Serves the `sketch-control-panel` MCP tools over standard input and output.
 pub async fn serve_stdio(socket: Option<&Path>) -> anyhow::Result<()> {

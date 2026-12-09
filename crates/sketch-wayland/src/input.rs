@@ -9,11 +9,11 @@ use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
+use nix::sys::memfd::{MFdFlags, memfd_create};
 use sketch_core::{
     KeyboardActionKind, KeyboardActionRequest, MouseActionKind, MouseActionRequest,
     MouseButtonSpec, OutputInfo,
 };
-use nix::sys::memfd::{MFdFlags, memfd_create};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::time::timeout;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat};

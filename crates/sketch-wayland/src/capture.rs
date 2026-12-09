@@ -10,10 +10,10 @@ use base64::Engine;
 use image::codecs::png::PngEncoder;
 use image::imageops::FilterType;
 use image::{ColorType, DynamicImage, ImageEncoder, Rgba, RgbaImage};
-use sketch_core::{CaptureMark, CaptureRequest, CaptureResponse, OutputInfo, Rect};
 use nix::sys::memfd::{MFdFlags, memfd_create};
 use nix::sys::mman::{MapFlags, ProtFlags, mmap, munmap};
 use nix::unistd::ftruncate;
+use sketch_core::{CaptureMark, CaptureRequest, CaptureResponse, OutputInfo, Rect};
 use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols_wlr::screencopy::v1::client::{

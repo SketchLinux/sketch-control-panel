@@ -4,12 +4,6 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use sketch_core::{
-    ApprovalDecision, AtspiActionRequest, AtspiActionResponse, AtspiTreeRequest, AtspiTreeResponse,
-    CaptureRequest, CaptureResponse, ComputerUseStatus, IpcClient, IpcRequest, SERVER_NAME,
-    SessionCapabilities, VirtualCameraAction, VirtualCameraRequest, VirtualCameraStatus,
-    VoiceStatus,
-};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -18,6 +12,12 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData as McpError, ServerHandler};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use sketch_core::{
+    ApprovalDecision, AtspiActionRequest, AtspiActionResponse, AtspiTreeRequest, AtspiTreeResponse,
+    CaptureRequest, CaptureResponse, ComputerUseStatus, IpcClient, IpcRequest, SERVER_NAME,
+    SessionCapabilities, VirtualCameraAction, VirtualCameraRequest, VirtualCameraStatus,
+    VoiceStatus,
+};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tracing::Instrument;

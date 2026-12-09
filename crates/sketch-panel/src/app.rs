@@ -139,6 +139,7 @@ pub enum Hit {
     MaxFreq(usize),
     Boost,
     BackupRun(usize),
+    BackupTarget(usize),
 }
 
 /// Fresh readings for one of the data-backed sheets.
@@ -206,6 +207,8 @@ pub struct Panel {
     /// Outcome of the last control action: when, text, and whether it failed.
     pub notice: Option<(Instant, String, bool)>,
     pub busy: bool,
+    /// Which backup target the Backup sheet shows.
+    pub backup_sel: usize,
     exiting: bool,
 }
 
@@ -252,6 +255,7 @@ impl Panel {
             nixos: None,
             notice: None,
             busy: false,
+            backup_sel: 0,
             exiting: false,
         };
         let task = if b.minimized {
@@ -498,6 +502,10 @@ impl Panel {
                     sources::power::helper("boost", v.into()),
                 )
             }
+            Hit::BackupTarget(i) => {
+                self.backup_sel = i;
+                Task::none()
+            }
             Hit::BackupRun(i) => {
                 let Some(unit) = self
                     .backup
@@ -631,8 +639,7 @@ impl Panel {
         }
         match (want, self.pill.is_some()) {
             (true, false) => {
-                let exe =
-                    std::env::current_exe().unwrap_or_else(|_| "sketch-control-panel".into());
+                let exe = std::env::current_exe().unwrap_or_else(|_| "sketch-control-panel".into());
                 match Command::new(exe)
                     .arg("--pill")
                     .arg("--socket")

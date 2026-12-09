@@ -295,7 +295,10 @@ async fn main() -> anyhow::Result<()> {
         Commands::Headless => {
             let listener = bind_ipc_listener(&socket_path).await?;
             let core = DaemonCore::new(None);
-            eprintln!("sketchctl headless daemon listening on {}", socket_path.display());
+            eprintln!(
+                "sketchctl headless daemon listening on {}",
+                socket_path.display()
+            );
             tokio::select! {
                 () = serve_ipc_loop(listener, Arc::clone(&core)) => {}
                 _ = tokio::signal::ctrl_c() => {}

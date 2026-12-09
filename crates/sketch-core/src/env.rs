@@ -28,7 +28,9 @@ pub fn default_socket_path() -> PathBuf {
     if let Some(sock) = std::env::var_os("SKETCH_SOCKET").filter(|v| !v.is_empty()) {
         return PathBuf::from(sock);
     }
-    runtime_dir().join("sketch-control-panel").join("daemon.sock")
+    runtime_dir()
+        .join("sketch-control-panel")
+        .join("daemon.sock")
 }
 
 /// Locates `sketch-control-panel` via `$SKETCH_GUI_BIN`, sibling of `current_exe()`, or `$PATH`.

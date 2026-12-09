@@ -1,6 +1,14 @@
-# sketch-control-panel
+# Sketch Control Panel
 
-`sketch-control-panel` (`sketchctl`) is a permission-gated Model Context Protocol (MCP) server, `zwlr_layer_shell_v1` top control pill, iced control panel drawn as an engineering sheet, and tuned neural voice engine for Wayland desktops running `niri`.
+The control panel of [Sketch Linux](https://github.com/SketchLinux), an
+opinionated NixOS desktop built on the `niri` compositor. One window, drawn as
+an engineering sheet, shows and changes the system: load, backups, the
+sched_ext scheduler, power, hardware, NixOS generations, and the computer-use
+session of coding agents.
+
+It also contains the computer-use stack itself: a permission-gated Model
+Context Protocol (MCP) server (`sketchctl mcp`), a `zwlr_layer_shell_v1` agent
+pill, a virtual camera, and a neural voice queue.
 
 ## Capabilities
 
@@ -40,8 +48,8 @@ dark (the XDG portal `color-scheme`). Pick a sheet from the column on the left:
 | --- | --- | --- |
 | S1 Index | Every sheet | — |
 | S2 Pulse | CPU per thread, memory and ZFS ARC, network, sensors, pressure, load | — |
-| S3 Backup | `restic-backups-*` runs from the journal, next timer, ZFS snapshots | Start a backup now |
-| S4 Agent | Computer-use session, capabilities, voice, camera, approvals, audit log | Everything the old control center did |
+| S3 Backup | Every backup target: its pipeline, runs from the journal, next run; ZFS snapshots | Pick a target, start it now |
+| S4 Agent | Computer-use session, capabilities, voice, camera, approvals, audit log | Start, pause, stop, capabilities, approvals, voice, camera |
 | S5 Scheduler | sched_ext schedulers from `scx_loader`, mode, flags per mode | Scheduler, mode, restore default, stop |
 | S6 Power | Power profile, governor, EPP, frequency limits, boost, battery | All of these |
 | S7 Hardware | Block diagram and parts list from sysfs | — |
@@ -53,6 +61,48 @@ them without a password from an active local session. cpufreq writes run the
 `sketch-power` helper, which accepts only `governor`, `epp`, `boost`, and
 `max-freq` with values the kernel advertises. Set `panel.flakeLock` if your
 configuration's `flake.lock` is not at `/etc/nixos/flake.lock`.
+
+## Backups
+
+`nixosModules.default` includes `services.sketch-backup`, which turns a set of
+named targets into restic jobs (`restic-backups-<name>.service` and timer).
+Each target is any repository restic can reach, directly or through rclone, so
+one machine can back up to several accounts at once:
+
+```nix
+services.sketch-backup.targets = {
+  # ZFS datasets, read through a snapshot taken for the run.
+  proton = {
+    preset = "proton-drive";
+    repository = "rclone:protondrive:backups/restic/${config.networking.hostName}";
+    passwordFile = "/var/lib/secrets/restic-password";
+    rcloneConfigFile = "/var/lib/secrets/rclone.conf";
+    zfsDatasets = [ { name = "rpool/home"; mountpoint = "/home"; } ];
+    schedule = "Mon,Thu *-*-* 03:00:00";
+  };
+  # Plain paths to an SFTP server.
+  nas = {
+    repository = "sftp:backup@nas.lan:/srv/restic/${config.networking.hostName}";
+    passwordFile = "/var/lib/secrets/restic-password";
+    paths = [ "/home" "/etc" ];
+  };
+  # S3-compatible storage; credentials come from the environment file.
+  s3 = {
+    repository = "s3:https://s3.example.com/bucket/host";
+    passwordFile = "/var/lib/secrets/restic-password";
+    environmentFile = "/var/lib/secrets/s3.env";
+    paths = [ "/home" ];
+  };
+};
+```
+
+Every target gets retention (`keep`), a sampled `restic check`, retries capped
+at three runs per six hours, and, for rclone repositories, a watchdog that
+restarts a run whose network traffic has stalled for 15 minutes. Presets hold
+backend quirks; `proton-drive` sets larger packs and the rclone draft-replace
+option. The module writes `/etc/sketch/backup.json` (names, remote labels and
+sources, no URLs or secrets) for the Backup sheet. `nixosModules.backup`
+provides the backup options alone.
 
 ## Standalone Nix Flake
 

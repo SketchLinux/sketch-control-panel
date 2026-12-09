@@ -74,6 +74,8 @@ let
   };
 in
 {
+  imports = [ ./backup.nix ];
+
   options.services.sketch-control-panel = {
     enable = mkEnableOption "sketch-control-panel daemon, control center, voice queue, and computer-use guard";
 
@@ -163,7 +165,7 @@ in
       flakeLock = mkOption {
         type = types.nullOr types.str;
         default = null;
-        example = "/persist/etc/nixos/flake.lock";
+        example = "/srv/nixos-config/flake.lock";
         description = "flake.lock the NixOS sheet reads input ages from (default `/etc/nixos/flake.lock`).";
       };
     };

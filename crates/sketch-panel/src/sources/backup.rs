@@ -19,7 +19,14 @@ pub struct Run {
 
 #[derive(Debug, Clone, Default)]
 pub struct Job {
+    /// Target name (`restic-backups-<name>.service`).
+    pub name: String,
     pub unit: String,
+    /// Short remote label such as `protondrive` or `sftp`, from the module.
+    pub remote: String,
+    pub preset: String,
+    /// `zfs`, `paths`, or empty when the module did not describe the target.
+    pub source: String,
     pub active: String,
     pub result: String,
     pub next_us: u64,
@@ -51,13 +58,45 @@ pub fn now_us() -> u64 {
 
 const SD: &str = "org.freedesktop.systemd1";
 
-async fn units() -> Result<Vec<String>, String> {
-    if let Ok(list) = std::env::var("SKETCH_PANEL_BACKUP_UNITS") {
-        return Ok(list
-            .split(',')
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect());
+/// One target as described by the NixOS module in `/etc/sketch/backup.json`.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+struct Target {
+    name: String,
+    unit: String,
+    #[serde(default)]
+    remote: String,
+    #[serde(default)]
+    preset: String,
+    #[serde(default)]
+    source: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Manifest {
+    targets: Vec<Target>,
+}
+
+fn from_unit(unit: String) -> Target {
+    let name = unit
+        .trim_start_matches("restic-backups-")
+        .trim_end_matches(".service")
+        .to_owned();
+    Target {
+        remote: name.clone(),
+        name,
+        unit,
+        ..Default::default()
+    }
+}
+
+/// Targets from the module's manifest, else every `restic-backups-*` unit.
+async fn units() -> Result<Vec<Target>, String> {
+    let path = std::env::var("SKETCH_BACKUP_MANIFEST")
+        .unwrap_or_else(|_| "/etc/sketch/backup.json".into());
+    if let Ok(text) = std::fs::read_to_string(&path)
+        && let Ok(m) = serde_json::from_str::<Manifest>(&text)
+    {
+        return Ok(m.targets);
     }
     let m = proxy(
         SD,
@@ -91,10 +130,11 @@ async fn units() -> Result<Vec<String>, String> {
         .collect();
     names.sort();
     names.dedup();
-    Ok(names)
+    Ok(names.into_iter().map(from_unit).collect())
 }
 
-async fn job(unit: &str) -> Result<Job, String> {
+async fn job(t: &Target) -> Result<Job, String> {
+    let unit = t.unit.as_str();
     let m = proxy(
         SD,
         "/org/freedesktop/systemd1",
@@ -105,7 +145,11 @@ async fn job(unit: &str) -> Result<Job, String> {
     let u = proxy(SD, path.as_str(), "org.freedesktop.systemd1.Unit").await?;
     let s = proxy(SD, path.as_str(), "org.freedesktop.systemd1.Service").await?;
     let mut j = Job {
+        name: t.name.clone(),
         unit: unit.to_owned(),
+        remote: t.remote.clone(),
+        preset: t.preset.clone(),
+        source: t.source.clone(),
         active: u.get_property("ActiveState").await.unwrap_or_default(),
         result: s.get_property("Result").await.unwrap_or_default(),
         ..Default::default()

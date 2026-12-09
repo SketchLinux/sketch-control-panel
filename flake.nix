@@ -54,6 +54,49 @@
         built.checks
         // {
           package = built.sketch-control-panel;
+          # Evaluates two backup targets (ZFS snapshot over rclone, plain paths
+          # over SFTP) and renders their units and the panel manifest.
+          backup-module =
+            let
+              sys = nixpkgs.lib.nixosSystem {
+                inherit (pkgs.stdenv.hostPlatform) system;
+                modules = [
+                  ./nix/backup.nix
+                  {
+                    boot.isContainer = true;
+                    system.stateVersion = nixpkgs.lib.trivial.release;
+                    services.sketch-backup.targets = {
+                      cloud = {
+                        preset = "proton-drive";
+                        repository = "rclone:protondrive:backups/restic/test";
+                        passwordFile = "/run/secrets/restic";
+                        rcloneConfigFile = "/run/secrets/rclone.conf";
+                        zfsDatasets = [
+                          {
+                            name = "tank/home";
+                            mountpoint = "/home";
+                          }
+                        ];
+                      };
+                      nas = {
+                        repository = "sftp:backup@nas:/srv/restic/test";
+                        passwordFile = "/run/secrets/restic";
+                        paths = [ "/etc" ];
+                      };
+                    };
+                  }
+                ];
+              };
+              units = sys.config.systemd.units;
+            in
+            pkgs.writeText "sketch-backup-module" (
+              builtins.concatStringsSep "\n" [
+                units."restic-backups-cloud.service".text
+                units."restic-backups-cloud-watchdog.timer".text
+                units."restic-backups-nas.service".text
+                sys.config.environment.etc."sketch/backup.json".text
+              ]
+            );
           fmt =
             pkgs.runCommand "sketchctl-fmt"
               {
@@ -100,6 +143,8 @@
 
       nixosModules = {
         sketch-control-panel = import ./nix/module.nix self;
+        # Backup targets alone, for systems that do not run the panel.
+        backup = ./nix/backup.nix;
         default = self.nixosModules.sketch-control-panel;
       };
 

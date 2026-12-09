@@ -946,9 +946,9 @@ mod tests {
         let client = IpcClient::new(sock);
 
         let cap_res = client
-            .call::<sketch_core::CaptureResponse>(
-                &IpcRequest::CaptureScreen(CaptureRequest::default()),
-            )
+            .call::<sketch_core::CaptureResponse>(&IpcRequest::CaptureScreen(
+                CaptureRequest::default(),
+            ))
             .await;
         let Err(cap_err) = cap_res else {
             anyhow::bail!("expected CaptureScreen to fail while Stopped");
@@ -992,9 +992,9 @@ mod tests {
         assert!(matches!(decision, ApprovalDecision::Approved { .. }));
 
         let atspi_res = client
-            .call::<sketch_core::AtspiTreeResponse>(
-                &IpcRequest::AtspiTree(AtspiTreeRequest::default()),
-            )
+            .call::<sketch_core::AtspiTreeResponse>(&IpcRequest::AtspiTree(
+                AtspiTreeRequest::default(),
+            ))
             .await;
         let Err(atspi_err) = atspi_res else {
             anyhow::bail!("expected AtspiTree to fail while allow_atspi=false");
@@ -1009,9 +1009,9 @@ mod tests {
             .await
             .map_err(|e| anyhow::anyhow!(e.message))?;
         let paused_res = client
-            .call::<sketch_core::CaptureResponse>(
-                &IpcRequest::CaptureScreen(CaptureRequest::default()),
-            )
+            .call::<sketch_core::CaptureResponse>(&IpcRequest::CaptureScreen(
+                CaptureRequest::default(),
+            ))
             .await;
         let Err(paused_err) = paused_res else {
             anyhow::bail!("expected CaptureScreen to fail while Paused");

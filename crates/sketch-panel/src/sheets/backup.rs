@@ -10,16 +10,30 @@ use crate::sources::backup::{Run, now_us};
 
 const RUN_NOW: Rectangle = Rectangle {
     x: 124.0,
-    y: 330.0,
+    y: 350.0,
     width: 150.0,
     height: 30.0,
 };
 
+/// Target selector tabs, shown when there is more than one target.
+fn tab(i: usize) -> Rectangle {
+    super::rect(124.0 + i as f32 * 134.0, 146.0, 126.0, 26.0)
+}
+
+const MAX_TABS: usize = 5;
+
 pub fn regions(p: &Panel) -> Vec<(Rectangle, Hit)> {
-    match &p.backup {
-        Some(b) if !b.jobs.is_empty() => vec![(RUN_NOW, Hit::BackupRun(0))],
-        _ => Vec::new(),
+    let Some(b) = &p.backup else {
+        return Vec::new();
+    };
+    if b.jobs.is_empty() {
+        return Vec::new();
     }
+    let mut v = vec![(RUN_NOW, Hit::BackupRun(p.backup_sel.min(b.jobs.len() - 1)))];
+    if b.jobs.len() > 1 {
+        v.extend((0..b.jobs.len().min(MAX_TABS)).map(|i| (tab(i), Hit::BackupTarget(i))));
+    }
+    v
 }
 
 pub fn local(us: u64, fmt: &str) -> String {
@@ -68,60 +82,103 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
         pen,
         "BACKUP",
         &format!(
-            "OFF-SITE JOBS {} · LOCAL DATASETS {}",
+            "OFF-SITE TARGETS {} · LOCAL DATASETS {}",
             b.jobs.len(),
             b.datasets.len()
         ),
     );
     let now = now_us();
 
-    // ---- Detail A: off-site pipeline ----
-    match b.jobs.first() {
+    // ---- Detail A: off-site pipeline of the selected target ----
+    let sel = p.backup_sel.min(b.jobs.len().saturating_sub(1));
+    match b.jobs.get(sel) {
         None => {
             pen.title(124.0, 136.0, "DETAIL A — OFF-SITE");
             pen.dim_label(
                 124.0,
                 160.0,
-                "NO restic-backups-*.service UNITS FOUND",
+                "NO BACKUP TARGETS. ADD services.sketch-backup.targets.",
                 12.0,
             );
         }
         Some(j) => {
-            let remote = j
-                .unit
-                .trim_start_matches("restic-backups-")
-                .trim_end_matches(".service")
-                .to_uppercase();
             pen.title(
                 124.0,
                 136.0,
                 format!("DETAIL A — OFF-SITE PIPELINE · {}", j.unit),
             );
-            let running = j.active == "active" || j.active == "activating";
-            let boxes = [
-                (124.0, "ZFS SNAPSHOT"),
-                (318.0, "RESTIC"),
-                (512.0, remote.as_str()),
-            ];
-            for (i, (x, label)) in boxes.iter().enumerate() {
-                let c = if running { ink.hi } else { ink.ink };
-                pen.draw_rect(*x, 160.0, 150.0, 52.0, c, if running { 1.8 } else { 1.3 });
-                pen.text(x + 75.0, 192.0, *label, 15.0, LETTER_BOLD, c, Align::Center);
-                if i < 2 {
-                    pen.draw_line(x + 150.0, 186.0, x + 194.0, 186.0, c, 1.2);
-                    pen.arrowhead(x + 194.0, 186.0, 1.0, 0.0, c);
+            if b.jobs.len() > 1 {
+                for (i, other) in b.jobs.iter().take(MAX_TABS).enumerate() {
+                    let r = tab(i);
+                    let act = i == sel;
+                    let hov = hover == Some(Hit::BackupTarget(i));
+                    let bad = other.result != "success" && !other.result.is_empty();
+                    if hov && !act {
+                        pen.hatch(r.x, r.y, r.width, r.height, 7.0, ink.ink3, 0.8);
+                    }
+                    pen.rect(
+                        r.x,
+                        r.y,
+                        r.width,
+                        r.height,
+                        if act { ink.hi } else { ink.ink },
+                        if act { 1.8 } else { 1.0 },
+                    );
+                    let label: String = other.name.to_uppercase().chars().take(16).collect();
+                    let c = if act || bad { ink.hi } else { ink.ink };
+                    pen.text(
+                        r.x + r.width / 2.0,
+                        r.y + 18.0,
+                        label,
+                        13.0,
+                        LETTER_BOLD,
+                        c,
+                        Align::Center,
+                    );
                 }
             }
-            pen.dim_label(124.0, 228.0, "FROZEN VIEW", 10.5);
-            pen.dim_label(318.0, 228.0, "ENCRYPTED, DEDUPLICATED", 10.5);
-            pen.dim_label(512.0, 228.0, "REMOTE REPOSITORY", 10.5);
+            let running = j.active == "active" || j.active == "activating";
+            let (src, src_note) = match j.source.as_str() {
+                "zfs" => ("ZFS SNAPSHOT", "FROZEN VIEW"),
+                "paths" => ("LIVE FILES", "READ AS THEY ARE"),
+                _ => ("SOURCE", "NOT DESCRIBED BY THE MODULE"),
+            };
+            let remote = j.remote.to_uppercase();
+            let boxes = [(124.0, src), (318.0, "RESTIC"), (512.0, remote.as_str())];
+            let by = 184.0;
+            for (i, (x, label)) in boxes.iter().enumerate() {
+                let c = if running { ink.hi } else { ink.ink };
+                pen.draw_rect(*x, by, 150.0, 52.0, c, if running { 1.8 } else { 1.3 });
+                let short: String = label.chars().take(18).collect();
+                pen.text(
+                    x + 75.0,
+                    by + 32.0,
+                    short,
+                    15.0,
+                    LETTER_BOLD,
+                    c,
+                    Align::Center,
+                );
+                if i < 2 {
+                    pen.draw_line(x + 150.0, by + 26.0, x + 194.0, by + 26.0, c, 1.2);
+                    pen.arrowhead(x + 194.0, by + 26.0, 1.0, 0.0, c);
+                }
+            }
+            pen.dim_label(124.0, by + 68.0, src_note, 10.5);
+            pen.dim_label(318.0, by + 68.0, "ENCRYPTED, DEDUPLICATED", 10.5);
+            let preset = if j.preset.is_empty() || j.preset == "generic" {
+                "REMOTE REPOSITORY".to_owned()
+            } else {
+                format!("PRESET {}", j.preset.to_uppercase())
+            };
+            pen.dim_label(512.0, by + 68.0, preset, 10.5);
 
             let last = j.runs.iter().find(|r| r.ok.is_some());
             let state_line = if running {
                 let since = j
                     .runs
                     .first()
-                    .map(|r| span(((now - r.started_us) / 1_000_000) as i64))
+                    .map(|r| span(((now.saturating_sub(r.started_us)) / 1_000_000) as i64))
                     .unwrap_or_default();
                 (format!("RUNNING · {since}"), ink.hi)
             } else if j.result != "success" && !j.result.is_empty() {
@@ -144,7 +201,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
             };
             pen.text(
                 124.0,
-                272.0,
+                294.0,
                 state_line.0,
                 16.0,
                 LETTER_BOLD,
@@ -154,7 +211,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
             if j.next_us > 0 {
                 pen.fig(
                     124.0,
-                    296.0,
+                    318.0,
                     format!(
                         "NEXT {} · IN {}",
                         local(j.next_us, "%a %m-%d %H:%M"),
@@ -165,7 +222,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
                     Align::Left,
                 );
             }
-            let hov = hover == Some(Hit::BackupRun(0));
+            let hov = hover == Some(Hit::BackupRun(sel));
             let r = RUN_NOW;
             if running {
                 pen.dashed_rect(r.x, r.y, r.width, r.height, ink.ink2, 1.2);
@@ -194,14 +251,6 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
                     LETTER_BOLD,
                     ink.paper,
                     Align::Center,
-                );
-            }
-            if b.jobs.len() > 1 {
-                pen.dim_label(
-                    290.0,
-                    350.0,
-                    format!("+{} MORE JOBS", b.jobs.len() - 1),
-                    11.0,
                 );
             }
 
@@ -244,19 +293,24 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
             pen.title(
                 830.0,
                 40.0 + h + 18.0,
-                "REVISIONS — OFF-SITE RUNS, NEWEST FIRST",
+                format!("REVISIONS — {}, NEWEST FIRST", j.name.to_uppercase()),
             );
         }
     }
 
     // ---- Detail B: local snapshots ----
-    pen.title(124.0, 400.0, "DETAIL B — LOCAL SNAPSHOTS, LAST 24 H");
+    pen.title(124.0, 420.0, "DETAIL B — LOCAL SNAPSHOTS, LAST 24 H");
     if b.datasets.is_empty() {
-        pen.dim_label(124.0, 424.0, "NO ZFS SNAPSHOTS VISIBLE", 12.0);
+        pen.dim_label(
+            124.0,
+            444.0,
+            "NO ZFS SNAPSHOTS VISIBLE ON THIS SYSTEM",
+            12.0,
+        );
     }
     let now_s = (now / 1_000_000) as i64;
     for (i, d) in b.datasets.iter().take(3).enumerate() {
-        let y = 452.0 + i as f32 * 62.0;
+        let y = 470.0 + i as f32 * 56.0;
         let (x0, x1) = (230.0, 780.0);
         pen.text(
             124.0,

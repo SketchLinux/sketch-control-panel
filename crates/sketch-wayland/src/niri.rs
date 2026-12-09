@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use serde::Deserialize;
+use serde_json::json;
 use sketch_core::{
     APP_ID, HIT_TEST_PADDING_PX, MAIN_WINDOW_TITLE, NiriActionSpec, NiriStateSnapshot,
     OVERLAY_APP_ID, OVERLAY_PILL_HEIGHT, OVERLAY_PILL_WIDTH, OVERLAY_WINDOW_TITLE, OutputInfo,
     PermissionError, Rect, WindowInfo, WorkspaceInfo,
 };
-use serde::Deserialize;
-use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
@@ -125,10 +125,7 @@ pub fn is_protected_own_window(
         return true;
     }
     if let Some(app) = app_id
-        && matches!(
-            app,
-            APP_ID | OVERLAY_APP_ID
-        )
+        && matches!(app, APP_ID | OVERLAY_APP_ID)
     {
         return true;
     }
@@ -451,7 +448,7 @@ mod tests {
         let out = OutputInfo {
             name: "DP-6".into(),
             make: "LG".into(),
-            model: "UltraFine".into(),
+            model: "Example Display".into(),
             logical_x: 0,
             logical_y: 0,
             logical_width: 2560,
@@ -494,7 +491,10 @@ mod tests {
 
     #[tokio::test]
     async fn live_niri_query_state_when_socket_present() -> anyhow::Result<()> {
-        if sketch_core::env::discover_desktop_env().niri_socket.is_none() {
+        if sketch_core::env::discover_desktop_env()
+            .niri_socket
+            .is_none()
+        {
             return Ok(());
         }
         let snap = query_state(std::process::id() as i32).await?;
