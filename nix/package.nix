@@ -20,6 +20,10 @@
   e2fsprogs,
   rclone,
   curl,
+  wrapGAppsHook4,
+  gtk4,
+  webkitgtk_6_0,
+  glib-networking,
 }:
 
 let
@@ -61,6 +65,9 @@ let
     buildInputs = [
       libxkbcommon
       wayland
+      # sketch-signin
+      gtk4
+      webkitgtk_6_0
     ];
     doCheck = false;
     meta = {
@@ -82,11 +89,18 @@ let
         "sketch-cli"
         "-p"
         "sketch-panel"
+        "-p"
+        "sketch-signin"
       ];
       nativeBuildInputs = common.nativeBuildInputs ++ [
         makeWrapper
         installShellFiles
+        wrapGAppsHook4
       ];
+      # HTTPS in the sign-in window.
+      buildInputs = common.buildInputs ++ [ glib-networking ];
+      # Only sketch-signin is a GTK program; it is wrapped below.
+      dontWrapGApps = true;
 
       env = {
         SKETCH_COMPILED_EDGE_TTS = "${python3Packages.edge-tts}/bin/edge-tts";
@@ -127,6 +141,9 @@ let
         wrapProgram "$out/bin/sketch-control-panel" \
           --prefix PATH : "${lib.makeBinPath runtimeTools}" \
           --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
+        wrapProgram "$out/bin/sketch-signin" \
+          "''${gappsWrapperArgs[@]}" \
+          --prefix PATH : "${lib.makeBinPath [ rclone ]}"
       '';
 
       meta = common.meta // {

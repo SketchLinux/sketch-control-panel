@@ -1,0 +1,14 @@
+[package]
+name = "sketch-signin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Sandboxed WebKit window for signing in to cloud drives through rclone"
+
+[dependencies]
+serde_json.workspace = true
+webkit6 = { version = "0.6", features = ["v2_42", "gtk_v4_18"] }
+
+[lints]
+workspace = true

@@ -8,6 +8,7 @@ members = [
     "crates/sketch-daemon",
     "crates/sketch-cli",
     "crates/sketch-panel",
+    "crates/sketch-signin",
 ]
 
 [workspace.package]
