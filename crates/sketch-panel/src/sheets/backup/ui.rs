@@ -333,10 +333,10 @@ impl Ui {
                 }
             }
             Act::Rebuild => match HostFiles::new(b) {
-                Ok(files) => {
+                Ok(_) => {
                     self.working =
                         Some("BUILDING THE SYSTEM, THEN SWITCHING… THIS CAN TAKE MINUTES");
-                    Task::perform(ops::rebuild(files), Event::Rebuilt)
+                    Task::perform(ops::rebuild(), Event::Rebuilt)
                 }
                 Err(e) => {
                     self.fail(e);

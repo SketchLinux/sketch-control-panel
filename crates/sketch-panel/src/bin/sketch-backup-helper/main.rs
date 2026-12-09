@@ -3,7 +3,6 @@
 //! standard input, never on the command line.
 //!
 //! Usage:
-//!   sketch-backup-helper switch <nixos-system-store-path>
 //!   sketch-backup-helper secret key|env <target>          (secret on stdin)
 //!   sketch-backup-helper rclone <remote>                  (section on stdin)
 //!   sketch-backup-helper usb-key <disk> <pool> [--erase <bytes>]  (passphrase on stdin)
@@ -11,7 +10,6 @@
 
 mod disk;
 mod secrets;
-mod switch;
 mod sys;
 mod usbkey;
 
@@ -20,7 +18,7 @@ use std::process::ExitCode;
 
 use sys::{Real, Sys};
 
-const USAGE: &str = "usage: sketch-backup-helper switch <path> | secret key|env <target> | \
+const USAGE: &str = "usage: sketch-backup-helper secret key|env <target> | \
 rclone <remote> | usb-key <disk> <pool> [--erase <bytes>] | backup-disk <disk> <bytes> <target>";
 
 /// GPT type "Linux filesystem data".
@@ -68,7 +66,6 @@ fn run(args: &[String]) -> Result<String, (u8, String)> {
     let mut sys = Real;
     let fail = |e: String| (1, e);
     match a.as_slice() {
-        ["switch", path] => switch::switch(&mut sys, path).map_err(fail),
         ["secret", kind @ ("key" | "env"), target] => {
             secrets::check_name(target).map_err(fail)?;
             let data = stdin_text().map_err(fail)?;
@@ -137,8 +134,6 @@ mod tests {
     fn refuses_bad_arguments_before_doing_anything() {
         for bad in [
             "",
-            "switch",
-            "switch /tmp/x",
             "secret pass nas",
             "secret key ../x",
             "rclone A",

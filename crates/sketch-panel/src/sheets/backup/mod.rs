@@ -149,7 +149,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
                 pen,
                 &[
                     "WRITE CHANGES hosts/<host>/panel.nix ONLY.",
-                    "REBUILD BUILDS AS YOU, THEN POLKIT ASKS TO SWITCH.",
+                    "REBUILD RUNS nixos-rebuild switch; POLKIT ASKS FIRST.",
                 ],
             );
             return;

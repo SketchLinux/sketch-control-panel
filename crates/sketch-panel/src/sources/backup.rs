@@ -64,14 +64,24 @@ pub struct Backup {
     pub host: Host,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Host {
     pub name: String,
-    /// The configuration flake, the directory of the flake.lock the NixOS
-    /// sheet reads.
-    pub flake: Option<PathBuf>,
+    /// `hosts/<host>/panel.nix` of the configuration flake, or why there is none.
+    pub panel: Result<PathBuf, String>,
     pub usb_unlock: bool,
     pub tpm2: bool,
+}
+
+impl Default for Host {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            panel: Err("not read yet".into()),
+            usb_unlock: false,
+            tpm2: false,
+        }
+    }
 }
 
 pub fn now_us() -> u64 {
@@ -355,22 +365,15 @@ pub fn remote_counts(flags: &[String]) -> Counts {
     out
 }
 
-pub fn flake_dir() -> PathBuf {
-    std::env::var("SKETCH_FLAKE_LOCK")
-        .ok()
-        .and_then(|p| PathBuf::from(p).parent().map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("/etc/nixos"))
-}
-
 fn host() -> Host {
     let manifest: serde_json::Value = std::fs::read_to_string("/etc/sketch/panel.json")
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    let flake = flake_dir();
+    let c = super::hostnix::host_config();
     Host {
-        name: super::read("/proc/sys/kernel/hostname").unwrap_or_default(),
-        flake: flake.join("flake.nix").exists().then_some(flake),
+        panel: super::hostnix::panel_nix(&c),
+        name: c.host,
         usb_unlock: manifest["usbUnlock"].as_bool().unwrap_or(false),
         tpm2: super::read("/sys/class/tpm/tpm0/tpm_version_major").as_deref() == Some("2"),
     }

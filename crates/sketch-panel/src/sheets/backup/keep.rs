@@ -387,7 +387,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, b: &Backup, hover: Option<Hit>) {
     y += 20.0;
     let file = files
         .as_ref()
-        .map(|f| f.show(&f.panel()))
+        .map(|f| f.show())
         .unwrap_or_else(|_| "hosts/<host>/panel.nix".into());
     pen.dim_label(tx, y, file, 11.0);
     y += 22.0;

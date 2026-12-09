@@ -4,14 +4,15 @@
 //! `pkexec`; secrets go to it on standard input.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 
 use tokio::io::AsyncWriteExt;
 
 use super::backup::{Backup, Counts, system_tool};
+use super::hostnix;
+use super::power::pkexec_input;
 use super::short_err;
-use crate::nixedit;
 
 /// The pool the distribution creates and unlocks from the ZFSKEY stick.
 pub const POOL: &str = "rpool";
@@ -19,10 +20,11 @@ pub const SECRETS: &str = "/persist/secrets";
 
 // ---------------------------------------------------------------- host files
 
+/// `hosts/<host>/panel.nix` of the configuration flake.
 #[derive(Debug, Clone)]
 pub struct HostFiles {
-    pub flake: PathBuf,
-    pub host: String,
+    panel: PathBuf,
+    host: String,
 }
 
 /// Names the user types for targets: also rclone remote names and part of
@@ -43,54 +45,19 @@ pub fn check_name(name: &str) -> Result<(), String> {
 
 impl HostFiles {
     pub fn new(b: &Backup) -> Result<Self, String> {
-        let flake = b.host.flake.clone().ok_or(
-            "no configuration flake found (set services.sketch-control-panel.panel.flakeLock)",
-        )?;
-        let host = b.host.name.clone();
-        let host_ok = !host.is_empty()
-            && host
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
-        if !host_ok {
-            return Err(format!("{host:?} is not a host name the flake can use"));
-        }
-        let path_ok = flake
-            .to_str()
-            .is_some_and(|p| !p.contains(['#', '?', ' ', '\n']));
-        if !path_ok {
-            return Err(format!(
-                "{} cannot be used as a flake path",
-                flake.display()
-            ));
-        }
-        let files = Self { flake, host };
-        if !files.default_nix().exists() {
-            return Err(format!(
-                "{} does not exist",
-                files.show(&files.default_nix())
-            ));
-        }
-        Ok(files)
-    }
-
-    fn dir(&self) -> PathBuf {
-        self.flake.join("hosts").join(&self.host)
+        Ok(Self {
+            panel: b.host.panel.clone()?,
+            host: b.host.name.clone(),
+        })
     }
 
     pub fn panel(&self) -> PathBuf {
-        self.dir().join("panel.nix")
+        self.panel.clone()
     }
 
-    fn default_nix(&self) -> PathBuf {
-        self.dir().join("default.nix")
-    }
-
-    /// A path relative to the flake, for messages.
-    pub fn show(&self, p: &Path) -> String {
-        p.strip_prefix(&self.flake)
-            .unwrap_or(p)
-            .display()
-            .to_string()
+    /// The file as the user knows it, for messages.
+    pub fn show(&self) -> String {
+        format!("hosts/{}/panel.nix", self.host)
     }
 }
 
@@ -131,7 +98,7 @@ pub fn keep_flags(c: Counts) -> Vec<String> {
 }
 
 fn nix_list(items: &[String]) -> String {
-    let inner: Vec<String> = items.iter().map(|i| nixedit::string(i)).collect();
+    let inner: Vec<String> = items.iter().map(|i| hostnix::string(i)).collect();
     format!("[ {} ]", inner.join(" "))
 }
 
@@ -153,110 +120,35 @@ pub fn remote_keep_edit(target: &str, c: Counts) -> Edit {
 
 /// panel.nix after `edits`, from its current text (or a new file).
 pub fn plan_panel(old: Option<&str>, edits: &[Edit]) -> Result<String, String> {
-    let mut text = nixedit::ensure_lib(old.unwrap_or(nixedit::NEW_FILE))?;
+    let old = old
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(hostnix::TEMPLATE);
+    let mut text = hostnix::ensure_lib(old)?;
     for e in edits {
         let path: Vec<&str> = e.path.iter().map(String::as_str).collect();
-        text = nixedit::set(&text, &path, &e.value)?;
+        text = hostnix::set(&text, &path, &e.value)?;
     }
     Ok(text)
 }
 
-fn read_opt(p: &Path) -> Result<Option<String>, String> {
-    match std::fs::read_to_string(p) {
-        Ok(t) => Ok(Some(t)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", p.display())),
-    }
+/// The edited panel.nix and whether the file is new.
+fn plan_file(files: &HostFiles, edits: &[Edit]) -> Result<(String, bool), String> {
+    let path = files.panel();
+    let old = match std::fs::read_to_string(&path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {}", files.show(), short_err(e))),
+    };
+    let text = plan_panel(old.as_deref(), edits).map_err(|e| format!("{}: {e}", files.show()))?;
+    Ok((text, old.is_none()))
 }
 
-/// Parses `text` with nix-instantiate, which also finds names set twice.
-fn check_nix(text: &str, what: &str) -> Result<(), String> {
-    let out = std::process::Command::new(system_tool("nix-instantiate"))
-        .args(["--parse", "-E", text])
-        .stdout(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot check {what}: nix-instantiate: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let line = err
-            .lines()
-            .find(|l| l.contains("error"))
-            .unwrap_or("parse error");
-        Err(format!(
-            "the edited {what} would not be valid Nix: {}",
-            line.trim()
-        ))
-    }
-}
-
-/// Writes `text` to `path` through a temporary file in the same directory,
-/// keeping the permissions of the file it replaces.
-fn replace_file(path: &Path, text: &str) -> Result<(), String> {
-    let dir = path.parent().ok_or("no directory")?;
-    let name = path.file_name().ok_or("no file name")?.to_string_lossy();
-    let tmp = dir.join(format!(".{name}.panel-{}", std::process::id()));
-    let res = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        if let Ok(meta) = std::fs::metadata(path) {
-            std::fs::set_permissions(&tmp, meta.permissions())?;
-        }
-        std::fs::rename(&tmp, path)
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    res.map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// The new texts of panel.nix and default.nix (when it changes), checked.
-fn plan_files(files: &HostFiles, edits: &[Edit]) -> Result<Vec<(PathBuf, String, bool)>, String> {
-    let panel = files.panel();
-    let old = read_opt(&panel)?;
-    let new_panel = plan_panel(old.as_deref(), edits)?;
-    check_nix(&new_panel, &files.show(&panel))?;
-    let mut out = vec![(panel, new_panel, old.is_none())];
-    let default = files.default_nix();
-    let old_default =
-        std::fs::read_to_string(&default).map_err(|e| format!("{}: {e}", files.show(&default)))?;
-    let new_default = nixedit::ensure_import(&old_default, "./panel.nix")
-        .map_err(|e| format!("{}: {e}", files.show(&default)))?;
-    if new_default != old_default {
-        check_nix(&new_default, &files.show(&default))?;
-        out.push((default, new_default, false));
-    }
-    Ok(out)
-}
-
-fn write_planned(
-    files: &HostFiles,
-    planned: Vec<(PathBuf, String, bool)>,
-) -> Result<String, String> {
-    let mut written = Vec::new();
-    for (path, text, new) in planned {
-        replace_file(&path, &text)?;
-        // A flake in git sees only files git knows about.
-        if new && files.flake.join(".git").exists() {
-            let rel = files.show(&path);
-            let _ = std::process::Command::new(system_tool("git"))
-                .arg("-C")
-                .arg(&files.flake)
-                .args(["add", "--intent-to-add", "--", &rel])
-                .output();
-        }
-        written.push(files.show(&path));
-    }
-    Ok(format!("wrote {}", written.join(" and ")))
-}
-
-/// Applies `edits` to panel.nix and makes default.nix import it.
+/// Applies `edits` to panel.nix.
 pub async fn write_settings(files: HostFiles, edits: Vec<Edit>) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        let planned = plan_files(&files, &edits)?;
-        write_planned(&files, planned)
+        let (text, new) = plan_file(&files, &edits)?;
+        hostnix::write(&files.panel(), &text, new)?;
+        Ok(format!("wrote {}", files.show()))
     })
     .await
     .map_err(short_err)?
@@ -268,70 +160,15 @@ fn last_line(bytes: &[u8]) -> String {
     l.trim().chars().take(140).collect()
 }
 
-/// Builds the host's system as the user, then switches to it as root.
-pub async fn rebuild(files: HostFiles) -> Result<String, String> {
-    let attr = format!(
-        "{}#nixosConfigurations.{}.config.system.build.toplevel",
-        files.flake.display(),
-        files.host
-    );
-    let out = tokio::process::Command::new(system_tool("nix"))
-        .args(["build", "--no-link", "--print-out-paths", &attr])
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .map_err(|e| format!("nix build: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("build failed: {}", last_line(&out.stderr)));
-    }
-    let path = last_line(&out.stdout);
-    helper(&["switch", &path], None).await.map_err(|(_, e)| e)?;
+/// Switches the system to the configuration flake, as the VPN sheet does.
+pub async fn rebuild() -> Result<String, String> {
+    super::vpn::rebuild().await?;
     Ok("switched to the new system".into())
 }
 
-// -------------------------------------------------------------------- helper
-
-/// Runs `pkexec sketch-backup-helper <args>`; the helper sits next to this
-/// binary. Returns its message, or its exit code and error.
-pub async fn helper(args: &[&str], stdin: Option<&str>) -> Result<String, (i32, String)> {
-    let fail = |e: String| (1, e);
-    let exe = std::env::current_exe().map_err(|e| fail(short_err(e)))?;
-    let path = exe
-        .parent()
-        .map(|d| d.join("sketch-backup-helper"))
-        .filter(|p| p.exists())
-        .ok_or_else(|| fail("sketch-backup-helper is not installed".into()))?;
-    let pkexec = if Path::new("/run/wrappers/bin/pkexec").exists() {
-        "/run/wrappers/bin/pkexec"
-    } else {
-        "pkexec"
-    };
-    let mut child = tokio::process::Command::new(pkexec)
-        .arg(&path)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| fail(format!("pkexec: {e}")))?;
-    if let Some(mut pipe) = child.stdin.take() {
-        if let Some(data) = stdin {
-            pipe.write_all(data.as_bytes())
-                .await
-                .map_err(|e| fail(format!("helper input: {e}")))?;
-        }
-        drop(pipe);
-    }
-    let out = child
-        .wait_with_output()
-        .await
-        .map_err(|e| fail(short_err(e)))?;
-    match out.status.code() {
-        Some(0) => Ok(last_line(&out.stdout)),
-        // pkexec: the dialog was dismissed, or polkit said no.
-        Some(126) | Some(127) => Err((126, "not authorized".into())),
-        code => Err((code.unwrap_or(1), last_line(&out.stderr))),
-    }
+/// Runs `pkexec sketch-backup-helper <args>`, with secrets on standard input.
+async fn helper(args: &[&str], input: Option<&str>) -> Result<String, (Option<i32>, String)> {
+    pkexec_input("sketch-backup-helper", args, input).await
 }
 
 // --------------------------------------------------------------------- disks
@@ -462,7 +299,7 @@ pub async fn usb_key(
     }
     match helper(&args, Some(&passphrase)).await {
         Ok(m) => Ok(UsbOutcome::Written(m)),
-        Err((NEEDS_ERASE, _)) => Ok(UsbOutcome::NeedsErase),
+        Err((Some(NEEDS_ERASE), _)) => Ok(UsbOutcome::NeedsErase),
         Err((_, e)) => Err(e),
     }
 }
@@ -695,7 +532,7 @@ fn uses_rclone(k: Kind) -> bool {
 
 /// The settings a new target writes into panel.nix.
 pub fn target_edits(t: &NewTarget) -> Vec<Edit> {
-    let s = nixedit::string;
+    let s = hostnix::string;
     let mut lines = vec!["{".to_owned()];
     if let Some(p) = t.kind.preset() {
         lines.push(format!("  preset = {};", s(p)));
@@ -1063,12 +900,12 @@ pub async fn add_target(files: HostFiles, t: NewTarget) -> Result<String, String
     // before anything is saved or erased.
     let edits = target_edits(&t);
     let check = (files.clone(), edits.clone());
-    tokio::task::spawn_blocking(move || plan_files(&check.0, &check.1))
+    tokio::task::spawn_blocking(move || plan_file(&check.0, &check.1))
         .await
         .map_err(short_err)??;
 
     let creds = credentials(&t).await?;
-    let err = |(_, e): (i32, String)| e;
+    let err = |(_, e): (Option<i32>, String)| e;
     helper(&["secret", "key", &t.name], Some(&t.key))
         .await
         .map_err(err)?;

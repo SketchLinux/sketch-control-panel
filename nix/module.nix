@@ -59,7 +59,7 @@ let
           action.lookup("program") == "${cfg.package}/bin/sketch-power") {
         return polkit.Result.YES;
       }
-      // Switching the system, writing backup secrets and the USB key stick
+      // Backup secrets, backup disks and the USB key stick
       // ask for the password once, then not again for five minutes.
       if (action.id == "org.freedesktop.policykit.exec" &&
           action.lookup("program") == "${cfg.package}/bin/sketch-backup-helper") {
@@ -168,7 +168,7 @@ in
           profile, writing cpufreq settings through `sketch-power`, and starting
           `restic-backups-*.service`. Applies only to active local sessions.
           Other users still get a polkit prompt. `sketch-backup-helper`
-          (switching the system, backup secrets, the USB key stick) always
+          (backup secrets, backup disks, the USB key stick) always
           asks for the password, then keeps the answer for five minutes.
         '';
       };
