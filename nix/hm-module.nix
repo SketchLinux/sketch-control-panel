@@ -1,4 +1,4 @@
-# Home Manager module for niri-computer-use. `self` is this flake.
+# Home Manager module for sketch-control-panel. `self` is this flake.
 self:
 {
   config,
@@ -18,11 +18,11 @@ let
     types
     ;
 
-  cfg = config.services.niri-computer-use;
+  cfg = config.services.sketch-control-panel;
   flakePackages = self.packages.${pkgs.stdenv.hostPlatform.system};
 
   niriLayerRule = {
-    matches = [ { namespace = "^niri-computer-use-overlay$"; } ];
+    matches = [ { namespace = "^sketch-control-panel-overlay$"; } ];
     block-out-from = "screencast";
   };
 
@@ -30,30 +30,30 @@ let
     options ? programs && options.programs ? niri && options.programs.niri ? settings;
 in
 {
-  options.services.niri-computer-use = {
-    enable = mkEnableOption "Niri Computer Use desktop daemon and layer-shell pill";
+  options.services.sketch-control-panel = {
+    enable = mkEnableOption "Sketch Control Panel desktop daemon and layer-shell pill";
 
     package = mkOption {
       type = types.package;
       default = flakePackages.default;
-      defaultText = literalExpression "niri-computer-use.packages.\${system}.default";
-      description = "Package providing `ncu`, `niri-computer-use`, and `niri-computer-use-gui`.";
+      defaultText = literalExpression "sketch-control-panel.packages.\${system}.default";
+      description = "Package providing `sketchctl`, `sketch-control-panel`, and `sketch-control-panel`.";
     };
 
     autostart = mkOption {
       type = types.bool;
       default = true;
-      description = "Start `niri-computer-use-gui --minimized` in the graphical session.";
+      description = "Start `sketch-control-panel --minimized` in the graphical session.";
     };
 
     configureNiriLayerRules = mkOption {
       type = types.bool;
       default = true;
-      description = "Append screencast-exclusion `layer-rules` for `niri-computer-use-overlay` when `niri-flake` is active.";
+      description = "Append screencast-exclusion `layer-rules` for `sketch-control-panel-overlay` when `niri-flake` is active.";
     };
 
     mcp = {
-      enable = mkEnableOption "automatic registration of `niri-computer-use` with coding agents at login";
+      enable = mkEnableOption "automatic registration of `sketch-control-panel` with coding agents at login";
 
       client = mkOption {
         type = types.enum [
@@ -71,7 +71,7 @@ in
       type = types.attrs;
       default = niriLayerRule;
       readOnly = true;
-      description = "Exported `niri-flake` `layer-rules` entry for `niri-computer-use-overlay`.";
+      description = "Exported `niri-flake` `layer-rules` entry for `sketch-control-panel-overlay`.";
     };
   };
 
@@ -82,9 +82,9 @@ in
       })
 
       (mkIf (cfg.enable && cfg.autostart) {
-        systemd.user.services.niri-computer-use = {
+        systemd.user.services.sketch-control-panel = {
           Unit = {
-            Description = "Niri Computer Use control daemon and layer-shell pill";
+            Description = "Sketch Control Panel control daemon and layer-shell pill";
             PartOf = [ "graphical-session.target" ];
             After = [
               "graphical-session.target"
@@ -92,7 +92,7 @@ in
             ];
           };
           Service = {
-            ExecStart = "${cfg.package}/bin/niri-computer-use-gui --minimized";
+            ExecStart = "${cfg.package}/bin/sketch-control-panel --minimized";
             Restart = "on-failure";
             RestartSec = 2;
           };
@@ -103,13 +103,13 @@ in
       })
 
       (mkIf (cfg.enable && cfg.mcp.enable) {
-        systemd.user.services.niri-computer-use-mcp-install = {
+        systemd.user.services.sketch-control-panel-mcp-install = {
           Unit = {
-            Description = "Register niri-computer-use MCP server with coding agents";
+            Description = "Register sketch-control-panel MCP server with coding agents";
           };
           Service = {
             Type = "oneshot";
-            ExecStart = "${cfg.package}/bin/ncu mcp install --client ${cfg.mcp.client} --command ${cfg.package}/bin/ncu";
+            ExecStart = "${cfg.package}/bin/sketchctl mcp install --client ${cfg.mcp.client} --command ${cfg.package}/bin/sketchctl";
           };
           Install = {
             WantedBy = [ "default.target" ];

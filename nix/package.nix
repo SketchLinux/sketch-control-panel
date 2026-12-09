@@ -65,15 +65,15 @@ let
     };
   };
 
-  niri-computer-use = rustPlatform.buildRustPackage (
+  sketch-control-panel = rustPlatform.buildRustPackage (
     common
     // {
-      pname = "niri-computer-use";
+      pname = "sketch-control-panel";
       cargoBuildFlags = [
         "-p"
-        "ncu-cli"
+        "sketch-cli"
         "-p"
-        "ncu-panel"
+        "sketch-panel"
       ];
       nativeBuildInputs = common.nativeBuildInputs ++ [
         makeWrapper
@@ -81,46 +81,45 @@ let
       ];
 
       env = {
-        NCU_COMPILED_EDGE_TTS = "${python3Packages.edge-tts}/bin/edge-tts";
-        NCU_COMPILED_FFMPEG = "${ffmpeg-headless}/bin/ffmpeg";
-        NCU_COMPILED_PW_PLAY = "${pipewire}/bin/pw-play";
-        NCU_PCI_IDS = "${hwdata}/share/hwdata/pci.ids";
+        SKETCH_COMPILED_EDGE_TTS = "${python3Packages.edge-tts}/bin/edge-tts";
+        SKETCH_COMPILED_FFMPEG = "${ffmpeg-headless}/bin/ffmpeg";
+        SKETCH_COMPILED_PW_PLAY = "${pipewire}/bin/pw-play";
+        SKETCH_PCI_IDS = "${hwdata}/share/hwdata/pci.ids";
       };
 
       postInstall = ''
-        installShellCompletion --cmd ncu \
-          --bash <($out/bin/ncu completions bash) \
-          --fish <($out/bin/ncu completions fish) \
-          --zsh <($out/bin/ncu completions zsh)
+        installShellCompletion --cmd sketchctl \
+          --bash <($out/bin/sketchctl completions bash) \
+          --fish <($out/bin/sketchctl completions fish) \
+          --zsh <($out/bin/sketchctl completions zsh)
 
-        ln -s $out/bin/ncu $out/bin/niri-computer-use
 
-        install -Dm644 ${../crates/ncu-panel/assets/niri-computer-use.svg} \
-          $out/share/icons/hicolor/scalable/apps/niri-computer-use.svg
+        install -Dm644 ${../crates/sketch-panel/assets/sketch-control-panel.svg} \
+          $out/share/icons/hicolor/scalable/apps/sketch-control-panel.svg
 
         mkdir -p $out/share/applications
-        cat > $out/share/applications/niri-computer-use.desktop <<EOF
+        cat > $out/share/applications/sketch-control-panel.desktop <<EOF
         [Desktop Entry]
         Type=Application
-        Name=Niri Computer Use
+        Name=Sketch Control Panel
         Comment=Permission-gated computer use, AT-SPI inspection, virtual camera, and neural voice over MCP
-        Exec=niri-computer-use-gui
-        Icon=niri-computer-use
+        Exec=sketch-control-panel
+        Icon=sketch-control-panel
         Terminal=false
         Categories=Utility;AudioVideo;Development;
-        StartupWMClass=niri-computer-use
+        StartupWMClass=sketch-control-panel
         EOF
       '';
 
       postFixup = ''
-        wrapProgram "$out/bin/niri-computer-use-gui" \
+        wrapProgram "$out/bin/sketch-control-panel" \
           --prefix PATH : "${lib.makeBinPath runtimeTools}" \
           --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
       '';
 
       meta = common.meta // {
         description = "Permission-gated Wayland computer use, AT-SPI inspection, virtual camera, and neural voice for niri over MCP";
-        mainProgram = "ncu";
+        mainProgram = "sketchctl";
       };
     }
   );
@@ -130,7 +129,7 @@ let
     rustPlatform.buildRustPackage (
       common
       // {
-        pname = "niri-computer-use-${name}";
+        pname = "sketch-control-panel-${name}";
         nativeBuildInputs = common.nativeBuildInputs ++ tools;
         auditable = false;
         buildPhase = ''
@@ -143,7 +142,7 @@ let
     );
 in
 {
-  inherit niri-computer-use;
+  inherit sketch-control-panel;
   checks = {
     clippy = cargoCheck "clippy" [ clippy ] ''
       cargo clippy --offline --workspace --all-targets -- -D warnings

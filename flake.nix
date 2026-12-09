@@ -21,9 +21,9 @@
           built = pkgs.callPackage ./nix/package.nix { };
         in
         {
-          inherit (built) niri-computer-use;
-          ncu = built.niri-computer-use;
-          default = built.niri-computer-use;
+          inherit (built) sketch-control-panel;
+          sketchctl = built.sketch-control-panel;
+          default = built.sketch-control-panel;
         }
       );
 
@@ -35,12 +35,12 @@
         {
           default = {
             type = "app";
-            program = "${pkg}/bin/ncu";
-            meta.description = "Pure-Rust ncu CLI and stdio MCP server for niri-computer-use";
+            program = "${pkg}/bin/sketchctl";
+            meta.description = "Pure-Rust sketchctl CLI and stdio MCP server for sketch-control-panel";
           };
           gui = {
             type = "app";
-            program = "${pkg}/bin/niri-computer-use-gui";
+            program = "${pkg}/bin/sketch-control-panel";
             meta.description = "iced control panel and layer-shell agent pill";
           };
         }
@@ -53,9 +53,9 @@
         in
         built.checks
         // {
-          package = built.niri-computer-use;
+          package = built.sketch-control-panel;
           fmt =
-            pkgs.runCommand "ncu-fmt"
+            pkgs.runCommand "sketchctl-fmt"
               {
                 nativeBuildInputs = [ pkgs.rustfmt ];
               }
@@ -74,7 +74,7 @@
         in
         {
           default = pkgs.mkShell {
-            inputsFrom = [ built.niri-computer-use ];
+            inputsFrom = [ built.sketch-control-panel ];
             packages = with pkgs; [
               rustc
               cargo
@@ -99,13 +99,13 @@
       );
 
       nixosModules = {
-        niri-computer-use = import ./nix/module.nix self;
-        default = self.nixosModules.niri-computer-use;
+        sketch-control-panel = import ./nix/module.nix self;
+        default = self.nixosModules.sketch-control-panel;
       };
 
       homeManagerModules = {
-        niri-computer-use = import ./nix/hm-module.nix self;
-        default = self.homeManagerModules.niri-computer-use;
+        sketch-control-panel = import ./nix/hm-module.nix self;
+        default = self.homeManagerModules.sketch-control-panel;
       };
     };
 }

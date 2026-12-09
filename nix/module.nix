@@ -1,4 +1,4 @@
-# NixOS module for niri-computer-use. `self` is this flake.
+# NixOS module for sketch-control-panel. `self` is this flake.
 self:
 {
   config,
@@ -17,24 +17,24 @@ let
     types
     ;
 
-  cfg = config.services.niri-computer-use;
+  cfg = config.services.sketch-control-panel;
   flakePackages = self.packages.${pkgs.stdenv.hostPlatform.system};
 
-  mcpInstall = pkgs.writeShellScript "niri-computer-use-mcp-install" ''
+  mcpInstall = pkgs.writeShellScript "sketch-control-panel-mcp-install" ''
     PATH="/run/wrappers/bin:/etc/profiles/per-user/$USER/bin:$HOME/.nix-profile/bin:/run/current-system/sw/bin:$PATH"
     shell=$(${pkgs.getent}/bin/getent passwd "$USER" | cut -d: -f7)
     if [ -n "$shell" ] && login_path=$("$shell" -l -c 'printf %s "$PATH"' 2>/dev/null); then
       PATH="$login_path:$PATH"
     fi
-    exec ${cfg.package}/bin/ncu mcp install --client ${cfg.mcp.client} \
-      --command /run/current-system/sw/bin/ncu
+    exec ${cfg.package}/bin/sketchctl mcp install --client ${cfg.mcp.client} \
+      --command /run/current-system/sw/bin/sketchctl
   '';
 
   recommendedNiriLayerRuleKdl = ''
     // Hide the top-centered layer-shell control pill from screencasts and
     // screencopy captures while keeping it visible to the local operator.
     layer-rule {
-        match namespace="^niri-computer-use-overlay$"
+        match namespace="^sketch-control-panel-overlay$"
         block-out-from "screencast"
         shadow { off; }
     }
@@ -56,7 +56,7 @@ let
         return polkit.Result.YES;
       }
       if (action.id == "org.freedesktop.policykit.exec" &&
-          action.lookup("program") == "${cfg.package}/bin/ncu-power") {
+          action.lookup("program") == "${cfg.package}/bin/sketch-power") {
         return polkit.Result.YES;
       }
       if (action.id == "org.freedesktop.systemd1.manage-units" &&
@@ -69,25 +69,25 @@ let
   '';
 
   recommendedNiriLayerRule = {
-    matches = [ { namespace = "^niri-computer-use-overlay$"; } ];
+    matches = [ { namespace = "^sketch-control-panel-overlay$"; } ];
     block-out-from = "screencast";
   };
 in
 {
-  options.services.niri-computer-use = {
-    enable = mkEnableOption "niri-computer-use daemon, control center, voice queue, and computer-use guard";
+  options.services.sketch-control-panel = {
+    enable = mkEnableOption "sketch-control-panel daemon, control center, voice queue, and computer-use guard";
 
     package = mkOption {
       type = types.package;
       default = flakePackages.default;
-      defaultText = literalExpression "niri-computer-use.packages.\${system}.default";
-      description = "Package providing `ncu`, `niri-computer-use`, and `niri-computer-use-gui`.";
+      defaultText = literalExpression "sketch-control-panel.packages.\${system}.default";
+      description = "Package providing `sketchctl`, `sketch-control-panel`, and `sketch-control-panel`.";
     };
 
     autostart = mkOption {
       type = types.bool;
       default = true;
-      description = "Start `niri-computer-use-gui --minimized` automatically in graphical user sessions.";
+      description = "Start `sketch-control-panel --minimized` automatically in graphical user sessions.";
     };
 
     atspi = {
@@ -105,7 +105,7 @@ in
     };
 
     virtualCamera = {
-      enable = mkEnableOption "the v4l2loopback virtual camera device for niri-computer-use";
+      enable = mkEnableOption "the v4l2loopback virtual camera device for sketch-control-panel";
 
       videoNr = mkOption {
         type = types.ints.unsigned;
@@ -115,14 +115,14 @@ in
 
       cardLabel = mkOption {
         type = types.str;
-        default = "Niri Computer Use Camera";
+        default = "Sketch Control Panel Camera";
         description = "V4L2 card name shown to browsers and video apps.";
       };
 
       addMcpUsersToVideoGroup = mkOption {
         type = types.bool;
         default = true;
-        description = "Add `services.niri-computer-use.mcp.users` to the `video` group.";
+        description = "Add `services.sketch-control-panel.mcp.users` to the `video` group.";
       };
     };
 
@@ -131,7 +131,7 @@ in
         type = types.listOf types.str;
         default = [ ];
         example = [ "alice" ];
-        description = "Users for whom `ncu mcp install` runs at login.";
+        description = "Users for whom `sketchctl mcp install` runs at login.";
       };
 
       client = mkOption {
@@ -142,7 +142,7 @@ in
           "all"
         ];
         default = "all";
-        description = "Coding agents to register the `niri-computer-use` MCP server with.";
+        description = "Coding agents to register the `sketch-control-panel` MCP server with.";
       };
     };
 
@@ -150,11 +150,11 @@ in
       controlUsers = mkOption {
         type = types.listOf types.str;
         default = cfg.mcp.users;
-        defaultText = literalExpression "config.services.niri-computer-use.mcp.users";
+        defaultText = literalExpression "config.services.sketch-control-panel.mcp.users";
         description = ''
           Users who may use the control panel's system controls without a
           password: switching the sched_ext scheduler, setting the power
-          profile, writing cpufreq settings through `ncu-power`, and starting
+          profile, writing cpufreq settings through `sketch-power`, and starting
           `restic-backups-*.service`. Applies only to active local sessions.
           Other users still get a polkit prompt.
         '';
@@ -199,7 +199,7 @@ in
     })
 
     (mkIf (cfg.enable && cfg.atspi.enable && cfg.atspi.apparmor && config.security.apparmor.enable) {
-      security.apparmor.includes."abstractions/dbus-accessibility-strict.d/niri-computer-use" = ''
+      security.apparmor.includes."abstractions/dbus-accessibility-strict.d/sketch-control-panel" = ''
         dbus (send, receive) bus=accessibility path=/org/a11y/atspi/** interface=org.a11y.atspi.*,
         dbus (send, receive) bus=accessibility path=/org/a11y/atspi/** interface=org.freedesktop.DBus.Properties,
         dbus (send, receive) bus=accessibility path=/org/a11y/atspi/** interface=org.freedesktop.DBus.Introspectable,
@@ -209,8 +209,8 @@ in
     })
 
     (mkIf (cfg.enable && cfg.autostart) {
-      systemd.user.services.niri-computer-use = {
-        description = "Niri Computer Use control daemon and layer-shell pill";
+      systemd.user.services.sketch-control-panel = {
+        description = "Sketch Control Panel control daemon and layer-shell pill";
         wantedBy = [ "graphical-session.target" ];
         partOf = [ "graphical-session.target" ];
         after = [
@@ -218,10 +218,10 @@ in
           "pipewire.service"
         ];
         environment = lib.optionalAttrs (cfg.panel.flakeLock != null) {
-          NCU_FLAKE_LOCK = cfg.panel.flakeLock;
+          SKETCH_FLAKE_LOCK = cfg.panel.flakeLock;
         };
         serviceConfig = {
-          ExecStart = "${cfg.package}/bin/niri-computer-use-gui --minimized";
+          ExecStart = "${cfg.package}/bin/sketch-control-panel --minimized";
           Restart = "on-failure";
           RestartSec = 2;
         };
@@ -243,8 +243,8 @@ in
     })
 
     (mkIf (cfg.mcp.users != [ ]) {
-      systemd.user.services.niri-computer-use-mcp-install = {
-        description = "Register the niri-computer-use MCP server with coding agents";
+      systemd.user.services.sketch-control-panel-mcp-install = {
+        description = "Register the sketch-control-panel MCP server with coding agents";
         wantedBy = [ "default.target" ];
         unitConfig.ConditionUser = map (name: "|${name}") cfg.mcp.users;
         serviceConfig = {

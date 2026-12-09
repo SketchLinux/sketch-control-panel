@@ -1,0 +1,36 @@
+[package]
+name = "sketch-panel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "iced control panel and wlr-layer-shell agent pill for sketch-control-panel"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+sketch-core.workspace = true
+sketch-daemon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+iced = { version = "0.14", features = ["canvas", "tokio", "advanced"] }
+iced_layershell = "0.19.1"
+ksni = "0.3"
+sysinfo = "0.40"
+uuid.workspace = true
+jiff.workspace = true
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[[bin]]
+name = "sketch-control-panel"
+path = "src/main.rs"
+
+[[bin]]
+name = "sketch-power"
+path = "src/bin/sketch-power.rs"
+
+[lints]
+workspace = true

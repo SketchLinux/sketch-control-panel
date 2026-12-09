@@ -1,13 +1,13 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/ncu-core",
-    "crates/ncu-voice",
-    "crates/ncu-wayland",
-    "crates/ncu-mcp",
-    "crates/ncu-daemon",
-    "crates/ncu-cli",
-    "crates/ncu-panel",
+    "crates/sketch-core",
+    "crates/sketch-voice",
+    "crates/sketch-wayland",
+    "crates/sketch-mcp",
+    "crates/sketch-daemon",
+    "crates/sketch-cli",
+    "crates/sketch-panel",
 ]
 
 [workspace.package]
@@ -15,15 +15,15 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0 OR MIT"
-authors = ["Schrodinger ZHU Yifan"]
-repository = "https://github.com/SchrodingerZhu/niri-computer-use"
+authors = ["Sketch Linux contributors"]
+repository = "https://github.com/SketchLinux/sketch-control-panel"
 
 [workspace.dependencies]
-ncu-core = { path = "crates/ncu-core" }
-ncu-voice = { path = "crates/ncu-voice" }
-ncu-wayland = { path = "crates/ncu-wayland" }
-ncu-mcp = { path = "crates/ncu-mcp" }
-ncu-daemon = { path = "crates/ncu-daemon" }
+sketch-core = { path = "crates/sketch-core" }
+sketch-voice = { path = "crates/sketch-voice" }
+sketch-wayland = { path = "crates/sketch-wayland" }
+sketch-mcp = { path = "crates/sketch-mcp" }
+sketch-daemon = { path = "crates/sketch-daemon" }
 
 anyhow = "1.0"
 atspi = { version = "0.30", features = ["tokio", "tracing", "zbus"] }
