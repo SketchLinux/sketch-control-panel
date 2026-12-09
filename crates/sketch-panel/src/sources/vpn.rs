@@ -44,6 +44,7 @@ pub struct PeerLive {
     pub interface: String,
     pub public_key: String,
     pub endpoint: String,
+    pub allowed_ips: Vec<String>,
     /// Seconds since the epoch; 0 = no handshake yet.
     pub handshake: u64,
     pub rx: u64,
@@ -72,11 +73,39 @@ impl Tunnel {
         self.state == 2
     }
 
-    pub fn carries_all(&self) -> bool {
-        self.peers
-            .iter()
-            .flat_map(|p| &p.allowed_ips)
-            .any(|a| a == "0.0.0.0/0")
+    /// Whether a peer takes the IPv4 default route; `None` while the allowed
+    /// IPs are not known.
+    pub fn carries_all(&self) -> Option<bool> {
+        let mut ips = self.peers.iter().flat_map(|p| &p.allowed_ips).peekable();
+        ips.peek()?;
+        Some(ips.any(|a| a == "0.0.0.0/0"))
+    }
+
+    /// Fills in what NetworkManager did not give an unprivileged reader (it may
+    /// return only the public key of each peer) from the kernel's peer state.
+    fn complete_from_live(&mut self) {
+        for l in &self.live {
+            if l.public_key.is_empty() {
+                continue;
+            }
+            let p = match self.peers.iter_mut().find(|p| p.public_key == l.public_key) {
+                Some(p) => p,
+                None => {
+                    self.peers.push(PeerInfo {
+                        public_key: l.public_key.clone(),
+                        ..Default::default()
+                    });
+                    let n = self.peers.len() - 1;
+                    &mut self.peers[n]
+                }
+            };
+            if p.endpoint.is_empty() {
+                p.endpoint = l.endpoint.clone();
+            }
+            if p.allowed_ips.is_empty() {
+                p.allowed_ips = l.allowed_ips.clone();
+            }
+        }
     }
 }
 
@@ -266,7 +295,7 @@ pub fn parse_status(text: &str) -> Vec<PeerLive> {
     text.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            let [iface, key, endpoint, _allowed, hs, rx, tx, ..] = f.as_slice() else {
+            let [iface, key, endpoint, allowed, hs, rx, tx, ..] = f.as_slice() else {
                 return None;
             };
             Some(PeerLive {
@@ -277,6 +306,11 @@ pub fn parse_status(text: &str) -> Vec<PeerLive> {
                 } else {
                     (*endpoint).to_owned()
                 },
+                allowed_ips: allowed
+                    .split(',')
+                    .filter(|a| !a.is_empty() && *a != "(none)")
+                    .map(str::to_owned)
+                    .collect(),
                 handshake: hs.parse().ok()?,
                 rx: rx.parse().ok()?,
                 tx: tx.parse().ok()?,
@@ -412,6 +446,7 @@ pub async fn read_state() -> Vpn {
                 ..Default::default()
             });
         }
+        t.complete_from_live();
     }
     v
 }
@@ -716,11 +751,28 @@ mod tests {
                 interface: "wg-home".into(),
                 public_key: "KEY=".into(),
                 endpoint: "198.51.100.7:51820".into(),
+                allowed_ips: vec!["0.0.0.0/0".into(), "::/0".into()],
                 handshake: 1_765_000_000,
                 rx: 2048,
                 tx: 1024,
             }]
         );
+    }
+
+    #[test]
+    fn hidden_peer_details_come_from_the_kernel() {
+        let mut t = Tunnel {
+            peers: vec![PeerInfo {
+                public_key: "KEY=".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(t.carries_all(), None);
+        t.live = parse_status("wg0\tKEY=\t192.0.2.1:51820\t0.0.0.0/0\t0\t0\t0\toff\n");
+        t.complete_from_live();
+        assert_eq!(t.peers[0].endpoint, "192.0.2.1:51820");
+        assert_eq!(t.carries_all(), Some(true));
     }
 
     #[test]

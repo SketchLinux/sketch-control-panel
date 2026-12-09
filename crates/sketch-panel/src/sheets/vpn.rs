@@ -164,6 +164,23 @@ fn counters(t: &Tunnel) -> Option<(u64, u64)> {
     })
 }
 
+fn carries_text(c: Option<bool>) -> &'static str {
+    match c {
+        Some(true) => "ALL TRAFFIC",
+        Some(false) => "SOME NETWORKS",
+        None => "NOT KNOWN",
+    }
+}
+
+/// NetworkManager may hide peer details from users; the kernel shows them once connected.
+fn or_unknown(s: String) -> String {
+    if s.is_empty() {
+        "NOT KNOWN UNTIL CONNECTED".into()
+    } else {
+        s
+    }
+}
+
 fn endpoint_host(e: &str) -> &str {
     e.rsplit_once(':').map(|(h, _)| h).unwrap_or(e)
 }
@@ -229,7 +246,8 @@ fn drawing(pen: &mut Pen<'_>, p: &Panel, d: &Vpn, t: Option<&Tunnel>) {
         p.pulse.host.to_uppercase()
     };
     let up = t.is_some_and(Tunnel::connected);
-    let all = t.is_some_and(Tunnel::carries_all);
+    let carries = t.and_then(Tunnel::carries_all);
+    let all = carries == Some(true);
 
     // Machine.
     pen.draw_rect(124.0, 196.0, 130.0, 92.0, ink.ink, 1.3);
@@ -253,7 +271,7 @@ fn drawing(pen: &mut Pen<'_>, p: &Panel, d: &Vpn, t: Option<&Tunnel>) {
             ink.ink,
             Align::Center,
         );
-        let what = if all { "ALL TRAFFIC" } else { "SOME NETWORKS" };
+        let what = carries_text(carries);
         pen.text(
             124.0,
             312.0,
@@ -276,7 +294,7 @@ fn drawing(pen: &mut Pen<'_>, p: &Panel, d: &Vpn, t: Option<&Tunnel>) {
         ink.ink,
         Align::Center,
     );
-    pen.dim_label(344.0, 306.0, "LOCAL NETWORK", 10.5);
+    pen.dim_label(344.0, 254.0, "LOCAL NETWORK", 10.5);
     pen.draw_line(254.0, 276.0, 340.0, 276.0, ink.ink, 1.2);
     pen.draw_line(424.0, 276.0, 650.0, 276.0, ink.ink2, 1.0);
 
@@ -329,7 +347,11 @@ fn drawing(pen: &mut Pen<'_>, p: &Panel, d: &Vpn, t: Option<&Tunnel>) {
         .unwrap_or_default();
     let c = if up { ink.hi } else { ink.ink };
     pen.draw_rect(612.0, 330.0, 188.0, 36.0, c, if up { 1.8 } else { 1.2 });
-    let host: String = endpoint_host(&ep).chars().take(24).collect();
+    let host: String = if ep.is_empty() {
+        "ENDPOINT NOT KNOWN".into()
+    } else {
+        endpoint_host(&ep).chars().take(24).collect()
+    };
     pen.fig(706.0, 352.0, host, 12.0, c, Align::Center);
     pen.line(706.0, base, 706.0, 330.0, ink.ink2, 1.0);
     pen.text(
@@ -674,21 +696,13 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
             ("INTERFACE", t.interface.clone()),
             (
                 "ENDPOINT",
-                first.map(|p| p.endpoint.clone()).unwrap_or_default(),
+                or_unknown(first.map(|p| p.endpoint.clone()).unwrap_or_default()),
             ),
             ("HANDSHAKE", handshake(t, d.live)),
             ("RECEIVED", rx),
             ("SENT", tx),
-            (
-                "CARRIES",
-                if t.carries_all() {
-                    "ALL TRAFFIC"
-                } else {
-                    "SOME NETWORKS"
-                }
-                .to_owned(),
-            ),
-            ("ALLOWED IPS", allowed.join(", ")),
+            ("CARRIES", carries_text(t.carries_all()).to_owned()),
+            ("ALLOWED IPS", or_unknown(allowed.join(", "))),
             ("ADDRESS", t.addresses.join(", ")),
             (
                 "DNS",
@@ -751,8 +765,9 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
     notes(
         pen,
         &[
-            "PROFILE CHANGES ASK POLKIT FIRST; PRIVATE KEYS STAY IN NETWORKMANAGER.",
-            "KILL SWITCH: sketch.vpn.killSwitch IN hosts/<host>/panel.nix.",
+            "PROFILE CHANGES ASK POLKIT FIRST.",
+            "PRIVATE KEYS STAY IN NETWORKMANAGER.",
+            "KILL SWITCH: sketch.vpn.killSwitch IN panel.nix.",
         ],
     );
 }
