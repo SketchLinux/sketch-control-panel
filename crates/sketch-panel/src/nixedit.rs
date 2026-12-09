@@ -172,8 +172,7 @@ fn lex(text: &str) -> Result<Vec<Tok>, String> {
         } else if rest.starts_with(b"${") {
             i += 2;
             Kind::Open(b'{')
-        } else if rest.starts_with(b"./") || rest.starts_with(b"../") || rest.starts_with(b"~/")
-        {
+        } else if rest.starts_with(b"./") || rest.starts_with(b"../") || rest.starts_with(b"~/") {
             while i < b.len() && (is_path(b[i]) || b[i] == b'~') {
                 i += 1;
             }
@@ -303,9 +302,8 @@ impl<'a> Doc<'a> {
     }
 
     fn shape(&self) -> Result<Shape, String> {
-        let unsupported = || {
-            "the file is not of the form `{ … }: { … }`; the panel cannot edit it".to_owned()
-        };
+        let unsupported =
+            || "the file is not of the form `{ … }: { … }`; the panel cannot edit it".to_owned();
         let mut pos = 0;
         let mut formals = None;
         let mut plain_arg = false;
@@ -489,7 +487,14 @@ fn render_path(path: &[&str]) -> String {
         .map(|p| {
             let keyword = matches!(
                 *p,
-                "if" | "then" | "else" | "let" | "in" | "with" | "rec" | "inherit" | "assert"
+                "if" | "then"
+                    | "else"
+                    | "let"
+                    | "in"
+                    | "with"
+                    | "rec"
+                    | "inherit"
+                    | "assert"
                     | "or"
             );
             let plain = p.bytes().next().is_some_and(is_ident_start) && p.bytes().all(is_ident);
@@ -523,9 +528,14 @@ pub fn string(s: &str) -> String {
     out
 }
 
-/// Inserts `line` (without a newline) as the last entry before the closing
-/// bracket at token `close`, indented like `sibling` or one step past the
-/// bracket.
+/// `value` with its second and later lines moved right by `indent`.
+fn reindent(value: &str, indent: &str) -> String {
+    value.replace('\n', &format!("\n{indent}"))
+}
+
+/// Inserts `line` (without a final newline) as the last entry before the
+/// closing bracket at token `close`, indented like `sibling` or one step past
+/// the bracket.
 fn insert_before_close(doc: &Doc<'_>, close: usize, sibling: Option<usize>, line: &str) -> String {
     let text = doc.text;
     let at = doc.toks[close].start;
@@ -537,8 +547,9 @@ fn insert_before_close(doc: &Doc<'_>, close: usize, sibling: Option<usize>, line
                 .unwrap_or_else(|| format!("{close_indent}  "));
             let line_start = at - close_indent.len();
             format!(
-                "{}{indent}{line}\n{}",
+                "{}{indent}{}\n{}",
                 &text[..line_start],
+                reindent(line, &indent),
                 &text[line_start..]
             )
         }
@@ -558,7 +569,12 @@ pub fn set(text: &str, path: &[&str], value: &str) -> Result<String, String> {
     set_in(&doc, shape.body, path, value)
 }
 
-fn set_in(doc: &Doc<'_>, body: (usize, usize), path: &[&str], value: &str) -> Result<String, String> {
+fn set_in(
+    doc: &Doc<'_>,
+    body: (usize, usize),
+    path: &[&str],
+    value: &str,
+) -> Result<String, String> {
     let text = doc.text;
     let binds = doc.bindings(body.0, body.1)?;
     for b in &binds {
@@ -579,6 +595,7 @@ fn set_in(doc: &Doc<'_>, body: (usize, usize), path: &[&str], value: &str) -> Re
         if b.path.len() == path.len() {
             let from = doc.toks[b.eq].end;
             let to = doc.toks[b.semi].start;
+            let value = reindent(value, doc.indent_of(b.first).unwrap_or(""));
             return Ok(format!("{} {value}{}", &text[..from], &text[to..]));
         }
         if b.path.len() > path.len() {
@@ -628,7 +645,11 @@ pub fn ensure_lib(text: &str) -> Result<String, String> {
         return Ok(text.to_owned());
     }
     let at = doc.toks[open].end;
-    let insert = if open + 1 == close { " lib, ... " } else { " lib," };
+    let insert = if open + 1 == close {
+        " lib, ... "
+    } else {
+        " lib,"
+    };
     Ok(format!("{}{insert}{}", &text[..at], &text[at..]))
 }
 
@@ -691,7 +712,8 @@ mod tests {
 
     #[test]
     fn goes_into_nested_sets_and_quoted_names() {
-        let src = "{ ... }:\n{\n  services.\"sketch-backup\" = {\n    targets.nas.keep = [ ];\n  };\n}\n";
+        let src =
+            "{ ... }:\n{\n  services.\"sketch-backup\" = {\n    targets.nas.keep = [ ];\n  };\n}\n";
         let out = set(
             src,
             &["services", "sketch-backup", "targets", "nas", "keep"],
@@ -712,16 +734,33 @@ mod tests {
     fn skips_strings_comments_and_let() {
         let src = "{ lib, ... }:\nlet\n  a = ''\n    }} ''${x} '''\n  '';\nin\n{\n  /* sketch.snapshots.keep = 1; */\n  y = let z = \"${a + \"}\"}\"; in z;\n  w = with lib; assert true; 1;\n}\n";
         let out = set(src, KEEP, "{ }").unwrap_or_default();
-        assert!(out.ends_with("  w = with lib; assert true; 1;\n  sketch.snapshots.keep = { };\n}\n"));
+        assert!(
+            out.ends_with("  w = with lib; assert true; 1;\n  sketch.snapshots.keep = { };\n}\n")
+        );
     }
 
     #[test]
     fn refuses_what_it_cannot_edit() {
-        assert!(set("{ ... }: { sketch.snapshots.keep.hourly = 3; }", KEEP, "{ }").is_err());
+        assert!(
+            set(
+                "{ ... }: { sketch.snapshots.keep.hourly = 3; }",
+                KEEP,
+                "{ }"
+            )
+            .is_err()
+        );
         assert!(set("{ ... }: { sketch = lib.mkIf true { }; }", KEEP, "{ }").is_err());
         assert!(set("{ ... }: lib.mkMerge [ ]", KEEP, "{ }").is_err());
         assert!(set("{ ... }: { a = \"open; }", KEEP, "{ }").is_err());
         assert!(set("{ ... }: { a = 1 }", KEEP, "{ }").is_err());
+    }
+
+    #[test]
+    fn indents_values_of_several_lines() {
+        let out = set(NEW_FILE, &["t"], "{\n  a = 1;\n}").unwrap_or_default();
+        assert!(out.ends_with("{\n  t = {\n    a = 1;\n  };\n}\n"));
+        let again = set(&out, &["t"], "{\n  a = 2;\n}").unwrap_or_default();
+        assert_eq!(again, out.replace("a = 1", "a = 2"));
     }
 
     #[test]

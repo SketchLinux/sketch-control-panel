@@ -116,15 +116,24 @@ fn ensure_dir(sys: &mut dyn Sys) -> Result<(), String> {
 }
 
 /// `kind` is `key` or `env`.
-pub fn write_secret(sys: &mut dyn Sys, kind: &str, target: &str, data: &str) -> Result<String, String> {
+pub fn write_secret(
+    sys: &mut dyn Sys,
+    kind: &str,
+    target: &str,
+    data: &str,
+) -> Result<String, String> {
     check_name(target)?;
     let data = data.trim_end_matches('\n');
     let path = match kind {
         "key" => {
             check_key(data)?;
             let p = Path::new(DIR).join(format!("backup-{target}.key"));
-            // Replacing a key would lock the user out of an existing backup.
+            // Replacing a key would lock the user out of an existing backup;
+            // the same key again (a retried step) is fine.
             if sys.exists(&p) {
+                if sys.read(&p).is_some_and(|old| old.trim_end() == data) {
+                    return Ok(format!("{} is already saved", p.display()));
+                }
                 return Err(format!(
                     "{} exists; the helper never replaces a recovery key",
                     p.display()
@@ -161,7 +170,16 @@ mod tests {
     #[test]
     fn names() {
         assert!(check_name("gdrive").is_ok() && check_name("nas-2").is_ok());
-        for bad in ["", "2x", "a/b", "A", "a-", "a b", "../x", "abcdefghijklmnopqrstuvwxyz"] {
+        for bad in [
+            "",
+            "2x",
+            "a/b",
+            "A",
+            "a-",
+            "a b",
+            "../x",
+            "abcdefghijklmnopqrstuvwxyz",
+        ] {
             assert!(check_name(bad).is_err(), "{bad}");
         }
     }
@@ -195,8 +213,10 @@ mod tests {
         let key = "ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2";
         assert!(write_secret(&mut f, "key", "nas", key).is_ok());
         f.files
-            .insert(Path::new(DIR).join("backup-nas.key"), String::new());
-        assert!(write_secret(&mut f, "key", "nas", key).is_err());
+            .insert(Path::new(DIR).join("backup-nas.key"), format!("{key}\n"));
+        assert!(write_secret(&mut f, "key", "nas", key).is_ok());
+        let other = "ZZZZZ-FGHJK-LMNPQ-RSTUV-WXYZ2";
+        assert!(write_secret(&mut f, "key", "nas", other).is_err());
         assert!(write_secret(&mut f, "key", "../etc", key).is_err());
         assert!(write_secret(&mut f, "conf", "nas", key).is_err());
         assert_eq!(f.written.len(), 1);

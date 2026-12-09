@@ -48,7 +48,9 @@ pub fn backup_label(target: &str) -> Result<String, String> {
     secrets::check_name(target)?;
     let label = format!("SKB-{target}");
     if label.len() > 16 {
-        return Err(format!("{target:?} is too long for a disk label (12 characters)"));
+        return Err(format!(
+            "{target:?} is too long for a disk label (12 characters)"
+        ));
     }
     Ok(label)
 }

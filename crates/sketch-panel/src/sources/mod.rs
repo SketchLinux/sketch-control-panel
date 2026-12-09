@@ -3,6 +3,7 @@
 //! D-Bus/polkit or the validated `sketch-power` helper.
 
 pub mod backup;
+pub mod backup_ops;
 pub mod hardware;
 pub mod hostnix;
 pub mod nixos;

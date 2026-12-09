@@ -77,7 +77,9 @@ fn tpm2(sys: &dyn Sys) -> bool {
 }
 
 fn key_partition(parts: &[Part]) -> Option<&Part> {
-    parts.iter().find(|p| p.label == LABEL && p.fstype == "vfat")
+    parts
+        .iter()
+        .find(|p| p.label == LABEL && p.fstype == "vfat")
 }
 
 pub fn write(sys: &mut dyn Sys, req: &Request<'_>, passphrase: &[u8]) -> Result<String, Error> {
@@ -168,10 +170,8 @@ mod tests {
 
     fn fake(lsblk: &str) -> Fake {
         let mut f = Fake::default();
-        f.files.insert(
-            "/sys/class/tpm/tpm0/tpm_version_major".into(),
-            "2\n".into(),
-        );
+        f.files
+            .insert("/sys/class/tpm/tpm0/tpm_version_major".into(), "2\n".into());
         f.answer("lsblk", Ok(lsblk));
         f.answer("systemd-creds encrypt", Ok("SEALED"));
         f.answer("systemd-creds decrypt", Ok("secret"));
@@ -250,7 +250,10 @@ mod tests {
 
     #[test]
     fn uses_an_existing_partition_without_erasing() {
-        let mut f = fake(&STICK.replace("\"DATA\",\"fstype\":\"exfat\"", "\"ZFSKEY\",\"fstype\":\"vfat\""));
+        let mut f = fake(&STICK.replace(
+            "\"DATA\",\"fstype\":\"exfat\"",
+            "\"ZFSKEY\",\"fstype\":\"vfat\"",
+        ));
         assert!(write(&mut f, &req(None), b"secret").is_ok());
         assert!(!f.ran("wipefs") && !f.ran("sfdisk"));
         assert!(f.ran("mount -t vfat -o nosuid,nodev,noexec /dev/sdb1 /run/t/mnt"));
@@ -268,7 +271,10 @@ mod tests {
 
     #[test]
     fn a_failed_seal_check_writes_nothing() {
-        let mut f = fake(&STICK.replace("\"DATA\",\"fstype\":\"exfat\"", "\"ZFSKEY\",\"fstype\":\"vfat\""));
+        let mut f = fake(&STICK.replace(
+            "\"DATA\",\"fstype\":\"exfat\"",
+            "\"ZFSKEY\",\"fstype\":\"vfat\"",
+        ));
         f.answer("systemd-creds decrypt", Ok("other"));
         assert!(write(&mut f, &req(None), b"secret").is_err());
         assert!(!f.ran("mount") && f.ran("rmdir /run/t"));

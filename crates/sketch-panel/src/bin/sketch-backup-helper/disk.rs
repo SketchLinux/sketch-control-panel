@@ -99,7 +99,9 @@ pub fn inspect(sys: &mut dyn Sys, dev: &str) -> Result<Disk, String> {
         return Err(format!("{dev} is not a removable disk"));
     }
     if disk.zfs {
-        return Err(format!("{dev} holds a ZFS pool; it is not erased or written"));
+        return Err(format!(
+            "{dev} holds a ZFS pool; it is not erased or written"
+        ));
     }
     Ok(disk)
 }

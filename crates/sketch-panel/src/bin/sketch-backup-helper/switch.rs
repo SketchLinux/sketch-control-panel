@@ -60,7 +60,8 @@ mod tests {
     use super::*;
     use crate::sys::fake::Fake;
 
-    const SYS: &str = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-box-26.11.20261201.abc";
+    const SYS: &str =
+        "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-box-26.11.20261201.abc";
 
     #[test]
     fn validates_and_switches() {
@@ -74,8 +75,10 @@ mod tests {
         }
         let mut f = Fake::default();
         assert!(switch(&mut f, SYS).is_err(), "not built");
-        f.files
-            .insert(format!("{SYS}/bin/switch-to-configuration").into(), String::new());
+        f.files.insert(
+            format!("{SYS}/bin/switch-to-configuration").into(),
+            String::new(),
+        );
         assert!(switch(&mut f, SYS).is_ok());
         assert_eq!(f.log.len(), 2);
         assert!(f.log[1].ends_with("switch-to-configuration switch"));

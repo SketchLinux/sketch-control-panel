@@ -69,7 +69,11 @@ impl Sys for Real {
             Ok(out.stdout)
         } else {
             let err = String::from_utf8_lossy(&out.stderr);
-            let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+            let last = err
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("");
             Err(format!("{tool} failed: {}", last.trim()))
         }
     }
@@ -159,13 +163,19 @@ pub mod fake {
     }
 
     impl Sys for Fake {
-        fn run(&mut self, tool: &str, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        fn run(
+            &mut self,
+            tool: &str,
+            args: &[&str],
+            stdin: Option<&[u8]>,
+        ) -> Result<Vec<u8>, String> {
             let line = std::iter::once(tool)
                 .chain(args.iter().copied())
                 .collect::<Vec<_>>()
                 .join(" ");
             let input = stdin.map(|s| format!(" <{}", String::from_utf8_lossy(s)));
-            self.log.push(format!("{line}{}", input.unwrap_or_default()));
+            self.log
+                .push(format!("{line}{}", input.unwrap_or_default()));
             let key2 = args.first().map(|a| format!("{tool} {a}"));
             key2.and_then(|k| self.answers.get(&k).cloned())
                 .or_else(|| self.answers.get(tool).cloned())
