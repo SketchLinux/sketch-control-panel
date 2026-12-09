@@ -1,5 +1,12 @@
 //! Sheet 3: Backup. The off-site pipeline as a flow diagram, its runs as a
-//! revision table, and local ZFS snapshots as tick axes per dataset.
+//! revision table, and local ZFS snapshots as tick axes per dataset; then
+//! forms to change retention, write the USB key stick and add a target.
+
+mod add;
+mod keep;
+pub mod ui;
+mod usbkey;
+mod widgets;
 
 use iced::Rectangle;
 
@@ -7,6 +14,7 @@ use super::{header, notes, table};
 use crate::app::{Hit, Panel};
 use crate::pen::{Align, LETTER, LETTER_BOLD, Pen};
 use crate::sources::backup::{Run, now_us};
+use ui::{Act, View};
 
 const RUN_NOW: Rectangle = Rectangle {
     x: 124.0,
@@ -22,18 +30,62 @@ fn tab(i: usize) -> Rectangle {
 
 const MAX_TABS: usize = 5;
 
+/// The view selector in the header.
+fn view_tab(i: usize) -> Rectangle {
+    super::rect(476.0 + i as f32 * 82.0, 50.0, 78.0, 26.0)
+}
+
 pub fn regions(p: &Panel) -> Vec<(Rectangle, Hit)> {
     let Some(b) = &p.backup else {
         return Vec::new();
     };
-    if b.jobs.is_empty() {
-        return Vec::new();
-    }
-    let mut v = vec![(RUN_NOW, Hit::BackupRun(p.backup_sel.min(b.jobs.len() - 1)))];
-    if b.jobs.len() > 1 {
-        v.extend((0..b.jobs.len().min(MAX_TABS)).map(|i| (tab(i), Hit::BackupTarget(i))));
+    let mut v: Vec<(Rectangle, Hit)> = View::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, w)| (view_tab(i), Hit::BackupUi(Act::View(*w))))
+        .collect();
+    match p.backup_ui.view {
+        View::Overview => {
+            if !b.jobs.is_empty() {
+                v.push((RUN_NOW, Hit::BackupRun(p.backup_sel.min(b.jobs.len() - 1))));
+            }
+            if b.jobs.len() > 1 {
+                v.extend((0..b.jobs.len().min(MAX_TABS)).map(|i| (tab(i), Hit::BackupTarget(i))));
+            }
+        }
+        View::Keep => v.extend(keep::regions(p, b)),
+        View::UsbKey => v.extend(usbkey::regions(p, b)),
+        View::Add => v.extend(add::regions(p, b)),
     }
     v
+}
+
+fn view_tabs(pen: &mut Pen<'_>, current: View, hover: Option<Hit>) {
+    let ink = pen.ink;
+    for (i, w) in View::ALL.iter().enumerate() {
+        let r = view_tab(i);
+        let act = *w == current;
+        if hover == Some(Hit::BackupUi(Act::View(*w))) && !act {
+            pen.hatch(r.x, r.y, r.width, r.height, 7.0, ink.ink3, 0.8);
+        }
+        pen.rect(
+            r.x,
+            r.y,
+            r.width,
+            r.height,
+            if act { ink.hi } else { ink.ink },
+            if act { 1.8 } else { 1.0 },
+        );
+        pen.text(
+            r.x + r.width / 2.0,
+            r.y + 18.0,
+            w.label(),
+            12.5,
+            LETTER_BOLD,
+            if act { ink.hi } else { ink.ink },
+            Align::Center,
+        );
+    }
 }
 
 pub fn local(us: u64, fmt: &str) -> String {
@@ -87,6 +139,44 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
             b.datasets.len()
         ),
     );
+    let view = p.backup_ui.view;
+    view_tabs(pen, view, hover);
+    match view {
+        View::Overview => {}
+        View::Keep => {
+            keep::draw(pen, p, b, hover);
+            notes(
+                pen,
+                &[
+                    "WRITE CHANGES hosts/<host>/panel.nix ONLY.",
+                    "REBUILD BUILDS AS YOU, THEN POLKIT ASKS TO SWITCH.",
+                ],
+            );
+            return;
+        }
+        View::UsbKey => {
+            usbkey::draw(pen, p, b, hover);
+            notes(
+                pen,
+                &[
+                    "THE PASSPHRASE GOES TO THE HELPER ON STANDARD INPUT.",
+                    "NOTHING IS ERASED WITHOUT YOUR CONFIRMATION.",
+                ],
+            );
+            return;
+        }
+        View::Add => {
+            add::draw(pen, p, b, hover);
+            notes(
+                pen,
+                &[
+                    "SECRETS GO TO /persist/secrets, MODE 600.",
+                    "POLKIT ASKS FOR YOUR PASSWORD ONCE FOR THESE STEPS.",
+                ],
+            );
+            return;
+        }
+    }
     let now = now_us();
 
     // ---- Detail A: off-site pipeline of the selected target ----
@@ -97,7 +187,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
             pen.dim_label(
                 124.0,
                 160.0,
-                "NO BACKUP TARGETS. ADD services.sketch-backup.targets.",
+                "NO BACKUP TARGETS. ADD ONE ON ADD TARGET.",
                 12.0,
             );
         }
