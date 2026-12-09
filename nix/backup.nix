@@ -56,13 +56,46 @@ let
   hostMount = "${pkgs.util-linux}/bin/nsenter -t 1 -m --";
 
   # Remote quirks worth encoding once.
+  # Remote quirks worth encoding once. `label` is what the panel shows.
+  # Larger packs (64 MiB) mean fewer objects, i.e. fewer calls to APIs that
+  # rate-limit per request. rclone options become RCLONE_* variables.
+  bigPacks = {
+    backupArgs = [ "--pack-size 64" ];
+    pruneArgs = [
+      "--max-unused 25%%"
+      "--pack-size 64"
+    ];
+  };
   presets = {
     generic = {
+      label = null;
       backupArgs = [ ];
       pruneArgs = [ ];
       rcloneOptions = { };
     };
+    google-drive = bigPacks // {
+      label = "Google Drive";
+      rcloneOptions = {
+        drive-chunk-size = "64M"; # fewer requests per pack
+        tpslimit = "10"; # stay under the per-user query quota
+      };
+    };
+    onedrive = bigPacks // {
+      label = "OneDrive";
+      rcloneOptions = {
+        onedrive-chunk-size = "40M"; # must be a multiple of 320 KiB
+        tpslimit = "10";
+      };
+    };
+    dropbox = bigPacks // {
+      label = "Dropbox";
+      rcloneOptions = {
+        dropbox-chunk-size = "48M";
+        tpslimit = "12"; # Dropbox's documented sustainable rate
+      };
+    };
     proton-drive = {
+      label = "Proton Drive";
       # Fewer, larger objects: fewer calls to a slow, rate-limited API.
       backupArgs = [ "--pack-size 64" ];
       pruneArgs = [
@@ -125,7 +158,11 @@ let
         preset = mkOption {
           type = types.enum (builtins.attrNames presets);
           default = "generic";
-          description = "Remote-specific tuning; `proton-drive` handles that backend's quirks.";
+          description = ''
+            Remote-specific tuning for rclone cloud drives: `google-drive`,
+            `onedrive`, `dropbox`, `proton-drive`. Anything else (S3, B2,
+            SFTP, REST, local disks, other rclone remotes) uses `generic`.
+          '';
         };
 
         passwordFile = mkOption {
@@ -388,7 +425,8 @@ in
         inherit name;
         inherit (t) preset schedule;
         unit = "restic-backups-${name}.service";
-        remote = remoteLabel t.repository;
+        remote =
+          if presets.${t.preset}.label != null then presets.${t.preset}.label else remoteLabel t.repository;
         source = if t.zfsDatasets != [ ] then "zfs" else "paths";
         mountpoints = map (d: d.mountpoint) t.zfsDatasets ++ t.paths;
       }) enabled;

@@ -99,8 +99,12 @@ services.sketch-backup.targets = {
 Every target gets retention (`keep`), a sampled `restic check`, retries capped
 at three runs per six hours, and, for rclone repositories, a watchdog that
 restarts a run whose network traffic has stalled for 15 minutes. Presets hold
-backend quirks; `proton-drive` sets larger packs and the rclone draft-replace
-option. The module writes `/etc/sketch/backup.json` (names, remote labels and
+cloud-drive quirks for rclone remotes: `google-drive`, `onedrive`, `dropbox`
+and `proton-drive` set larger packs, upload chunk sizes and request pacing
+(and, for Proton Drive, the draft-replace option); the panel shows the
+provider by name. Create the rclone remote once with `rclone config` and point
+`rcloneConfigFile` at that `rclone.conf`; keep it writable, since rclone
+refreshes OAuth tokens in it. The module writes `/etc/sketch/backup.json` (names, remote labels and
 sources, no URLs or secrets) for the Backup sheet. `nixosModules.backup`
 provides the backup options alone.
 

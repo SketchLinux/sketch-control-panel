@@ -78,6 +78,18 @@
                           }
                         ];
                       };
+                      drive = {
+                        preset = "google-drive";
+                        repository = "rclone:gdrive:backups/restic/test";
+                        passwordFile = "/run/secrets/restic";
+                        rcloneConfigFile = "/run/secrets/rclone.conf";
+                        zfsDatasets = [
+                          {
+                            name = "tank/data";
+                            mountpoint = "/data";
+                          }
+                        ];
+                      };
                       nas = {
                         repository = "sftp:backup@nas:/srv/restic/test";
                         passwordFile = "/run/secrets/restic";
@@ -94,6 +106,7 @@
                 units."restic-backups-cloud.service".text
                 units."restic-backups-cloud-watchdog.timer".text
                 units."restic-backups-nas.service".text
+                units."restic-backups-drive.service".text
                 sys.config.environment.etc."sketch/backup.json".text
               ]
             );
