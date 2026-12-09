@@ -152,7 +152,9 @@ pub fn parse(text: &str) -> Result<Conf, Vec<String>> {
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             match name.trim().to_ascii_lowercase().as_str() {
                 "interface" if seen_interface => {
-                    errors.push(format!("line {n}: there is more than one [Interface] section."));
+                    errors.push(format!(
+                        "line {n}: there is more than one [Interface] section."
+                    ));
                     section = Section::Interface;
                 }
                 "interface" => {
@@ -175,7 +177,10 @@ pub fn parse(text: &str) -> Result<Conf, Vec<String>> {
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
-            errors.push(format!("line {n}: \"{}\" is not a key = value line.", short(line)));
+            errors.push(format!(
+                "line {n}: \"{}\" is not a key = value line.",
+                short(line)
+            ));
             continue;
         };
         let (key, value) = (key.trim(), value.trim());
@@ -243,15 +248,12 @@ pub fn parse(text: &str) -> Result<Conf, Vec<String>> {
                                 .unwrap_or_else(|| value.parse().ok());
                             match v {
                                 Some(v) => ifc.fwmark = Some(v),
-                                None => errors.push(format!(
-                                    "line {n}: FwMark must be a number or off."
-                                )),
+                                None => errors
+                                    .push(format!("line {n}: FwMark must be a number or off.")),
                             }
                         }
                     }
-                    _ => errors.push(format!(
-                        "line {n}: {key} is not a setting of [Interface]."
-                    )),
+                    _ => errors.push(format!("line {n}: {key} is not a setting of [Interface].")),
                 }
             }
             Section::Peer => {
@@ -297,7 +299,13 @@ pub fn parse(text: &str) -> Result<Conf, Vec<String>> {
                         if value.eq_ignore_ascii_case("off") {
                             p.keepalive = None;
                         } else {
-                            number(value, n, "PersistentKeepalive", &mut p.keepalive, &mut errors)
+                            number(
+                                value,
+                                n,
+                                "PersistentKeepalive",
+                                &mut p.keepalive,
+                                &mut errors,
+                            )
                         }
                     }
                     _ => errors.push(format!("line {n}: {key} is not a setting of [Peer].")),
@@ -413,7 +421,14 @@ mod tests {
         let c = parse(&text).unwrap_or_default();
         assert_eq!(c.interface.private_key.expose(), PRIV);
         assert_eq!(c.interface.addresses.len(), 2);
-        assert_eq!(c.interface.dns, vec!["10.66.0.1".parse::<IpAddr>().unwrap_or(IpAddr::from([0; 4]))]);
+        assert_eq!(
+            c.interface.dns,
+            vec![
+                "10.66.0.1"
+                    .parse::<IpAddr>()
+                    .unwrap_or(IpAddr::from([0; 4]))
+            ]
+        );
         assert_eq!(c.interface.dns_search, vec!["corp.example"]);
         assert_eq!(c.peers[0].endpoint, "vpn.example.net:51820");
         assert_eq!(c.peers[0].keepalive, Some(25));

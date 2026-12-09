@@ -201,7 +201,10 @@ mod tests {
     fn changes_the_value_in_place_and_keeps_the_rest() {
         let text = "{ pkgs, ... }:\n{\n  # kill switch below\n  services.foo.enable = true;\n  sketch.vpn.killSwitch = true; # chosen at install\n  environment.etc.\"x\".text = ''\n    } not code\n  '';\n}\n";
         let out = set_bool(text, OPT, false).unwrap_or_default();
-        assert_eq!(out, text.replace("killSwitch = true;", "killSwitch = false;"));
+        assert_eq!(
+            out,
+            text.replace("killSwitch = true;", "killSwitch = false;")
+        );
         assert_eq!(get_bool(&out, OPT), Some(false));
         assert_parses(&out);
     }

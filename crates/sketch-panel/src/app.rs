@@ -24,7 +24,8 @@ use crate::metrics::{Pulse, Sampler};
 use crate::pen::{self, Ink, Pen};
 use crate::sheets;
 use crate::sources::{
-    self, backup::Backup, hardware::Hardware, nixos::Nixos, power::Power, sched::Sched,
+    self, backup::Backup, hardware::Hardware, nixos::Nixos, power::Power, sched::Sched, vpn::Vpn,
+    wgconf::Secret,
 };
 use crate::tray::{self, TrayCmd};
 
@@ -36,18 +37,20 @@ pub enum SheetId {
     Agent,
     Scheduler,
     Power,
+    Vpn,
     Hardware,
     Nixos,
 }
 
 impl SheetId {
-    pub const ALL: [SheetId; 8] = [
+    pub const ALL: [SheetId; 9] = [
         SheetId::Index,
         SheetId::Pulse,
         SheetId::Backup,
         SheetId::Agent,
         SheetId::Scheduler,
         SheetId::Power,
+        SheetId::Vpn,
         SheetId::Hardware,
         SheetId::Nixos,
     ];
@@ -60,6 +63,7 @@ impl SheetId {
             SheetId::Agent => "AGENT",
             SheetId::Scheduler => "SCHEDULER",
             SheetId::Power => "POWER",
+            SheetId::Vpn => "VPN",
             SheetId::Hardware => "HARDWARE",
             SheetId::Nixos => "NIXOS",
         }
@@ -73,6 +77,7 @@ impl SheetId {
     pub fn refresh_every(self) -> Option<Duration> {
         match self {
             SheetId::Scheduler | SheetId::Power => Some(Duration::from_secs(2)),
+            SheetId::Vpn => Some(Duration::from_secs(3)),
             SheetId::Backup => Some(Duration::from_secs(15)),
             SheetId::Nixos => Some(Duration::from_secs(30)),
             SheetId::Hardware => Some(Duration::from_secs(60)),
@@ -140,6 +145,7 @@ pub enum Hit {
     Boost,
     BackupRun(usize),
     BackupTarget(usize),
+    Vpn(sheets::vpn::VpnHit),
 }
 
 /// Fresh readings for one of the data-backed sheets.
@@ -150,6 +156,7 @@ pub enum SheetData {
     Backup(Backup),
     Hardware(Hardware),
     Nixos(Nixos),
+    Vpn(Vpn),
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +175,8 @@ pub enum Message {
     Refresh,
     Data(Box<SheetData>),
     Acted(Result<String, String>),
+    /// A pasted or picked WireGuard config: its file name and text.
+    VpnLoaded(Result<Option<(String, Secret)>, String>),
     Exit,
 }
 
@@ -209,6 +218,7 @@ pub struct Panel {
     pub busy: bool,
     /// Which backup target the Backup sheet shows.
     pub backup_sel: usize,
+    pub vpn: sheets::vpn::State,
     exiting: bool,
 }
 
@@ -256,6 +266,7 @@ impl Panel {
             notice: None,
             busy: false,
             backup_sel: 0,
+            vpn: Default::default(),
             exiting: false,
         };
         let task = if b.minimized {
@@ -390,6 +401,7 @@ impl Panel {
                     SheetData::Backup(s) => self.backup = Some(s),
                     SheetData::Hardware(s) => self.hardware = Some(s),
                     SheetData::Nixos(s) => self.nixos = Some(s),
+                    SheetData::Vpn(s) => self.vpn.data = Some(s),
                 }
                 Task::none()
             }
@@ -401,6 +413,7 @@ impl Panel {
                 });
                 self.refresh()
             }
+            Message::VpnLoaded(r) => self.on_vpn_loaded(r),
             Message::Dark(d) => {
                 if self.dark.value() != d {
                     self.dark.go_mut(d, Instant::now());
@@ -517,6 +530,7 @@ impl Panel {
                 };
                 self.run(format!("STARTED {unit}"), sources::backup::run_now(unit))
             }
+            Hit::Vpn(h) => self.on_vpn(h),
             Hit::Duration(i) => {
                 self.duration = i.min(DURATIONS.len() - 1);
                 Task::none()
@@ -570,7 +584,7 @@ impl Panel {
     }
 
     /// Runs a control action once; its outcome lands in the sheet's notice line.
-    fn run<F>(&mut self, ok: String, fut: F) -> Task<Message>
+    pub(crate) fn run<F>(&mut self, ok: String, fut: F) -> Task<Message>
     where
         F: std::future::Future<Output = Result<(), String>> + Send + 'static,
     {
@@ -596,6 +610,9 @@ impl Panel {
             SheetId::Nixos => Task::perform(sources::nixos::read_state(), move |s| {
                 wrap(SheetData::Nixos(s))
             }),
+            SheetId::Vpn => {
+                Task::perform(sources::vpn::read_state(), move |s| wrap(SheetData::Vpn(s)))
+            }
             SheetId::Hardware => {
                 let outs = self.snap.outputs.clone();
                 Task::perform(

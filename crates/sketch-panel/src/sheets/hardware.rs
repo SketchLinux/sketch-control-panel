@@ -1,4 +1,4 @@
-//! Sheet 7: Hardware. A block diagram around the processor with numbered
+//! Sheet 8: Hardware. A block diagram around the processor with numbered
 //! balloons that key into a bill of materials.
 
 use super::header;

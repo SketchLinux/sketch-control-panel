@@ -1,4 +1,4 @@
-//! Readers (and the few writers) behind the Scheduler, Power, Backup,
+//! Readers (and the few writers) behind the Scheduler, Power, Backup, VPN,
 //! Hardware and NixOS sheets. Readers never need root; writers go through
 //! D-Bus/polkit or the validated `sketch-power` helper.
 
@@ -6,8 +6,10 @@ pub mod backup;
 pub mod hardware;
 pub mod hostnix;
 pub mod nixos;
+pub mod portal;
 pub mod power;
 pub mod sched;
+pub mod vpn;
 pub mod wgconf;
 
 use std::fs;
