@@ -4,6 +4,7 @@
 mod app;
 mod appearance;
 mod metrics;
+mod nixedit;
 mod pen;
 mod pill;
 mod sheets;

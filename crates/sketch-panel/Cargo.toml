@@ -32,5 +32,9 @@ path = "src/main.rs"
 name = "sketch-power"
 path = "src/bin/sketch-power.rs"
 
+[[bin]]
+name = "sketch-backup-helper"
+path = "src/bin/sketch-backup-helper/main.rs"
+
 [lints]
 workspace = true

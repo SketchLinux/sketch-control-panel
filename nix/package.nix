@@ -15,6 +15,11 @@
   python3Packages,
   ffmpeg-headless,
   pipewire,
+  util-linux,
+  dosfstools,
+  e2fsprogs,
+  rclone,
+  curl,
 }:
 
 let
@@ -33,6 +38,9 @@ let
     python3Packages.edge-tts
     ffmpeg-headless
     pipewire
+    # Backup sheet: cloud sign-in and remote checks.
+    rclone
+    curl
   ];
 
   # Loaded with dlopen by winit / wgpu at run time.
@@ -85,6 +93,10 @@ let
         SKETCH_COMPILED_FFMPEG = "${ffmpeg-headless}/bin/ffmpeg";
         SKETCH_COMPILED_PW_PLAY = "${pipewire}/bin/pw-play";
         SKETCH_PCI_IDS = "${hwdata}/share/hwdata/pci.ids";
+        # sketch-backup-helper runs under pkexec with a minimal PATH.
+        SKETCH_TOOL_UTIL_LINUX = "${lib.getBin util-linux}";
+        SKETCH_TOOL_DOSFSTOOLS = "${lib.getBin dosfstools}";
+        SKETCH_TOOL_E2FSPROGS = "${lib.getBin e2fsprogs}";
       };
 
       postInstall = ''

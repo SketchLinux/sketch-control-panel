@@ -59,6 +59,12 @@ let
           action.lookup("program") == "${cfg.package}/bin/sketch-power") {
         return polkit.Result.YES;
       }
+      // Switching the system, writing backup secrets and the USB key stick
+      // ask for the password once, then not again for five minutes.
+      if (action.id == "org.freedesktop.policykit.exec" &&
+          action.lookup("program") == "${cfg.package}/bin/sketch-backup-helper") {
+        return polkit.Result.AUTH_ADMIN_KEEP;
+      }
       if (action.id == "org.freedesktop.systemd1.manage-units" &&
           action.lookup("verb") == "start" &&
           /^restic-backups-[A-Za-z0-9_.-]+\.service$/.test(action.lookup("unit") || "")) {
@@ -161,7 +167,9 @@ in
           password: switching the sched_ext scheduler, setting the power
           profile, writing cpufreq settings through `sketch-power`, and starting
           `restic-backups-*.service`. Applies only to active local sessions.
-          Other users still get a polkit prompt.
+          Other users still get a polkit prompt. `sketch-backup-helper`
+          (switching the system, backup secrets, the USB key stick) always
+          asks for the password, then keeps the answer for five minutes.
         '';
       };
 
@@ -285,6 +293,11 @@ in
           MemoryDenyWriteExecute = true;
           SystemCallArchitectures = "native";
         };
+      };
+
+      # What the Backup sheet needs to know about the host; no secrets.
+      environment.etc."sketch/panel.json".text = builtins.toJSON {
+        usbUnlock = config.sketch.storage.usbUnlock.enable or false;
       };
     })
 
