@@ -113,7 +113,11 @@ impl Sampler {
         let load = System::load_average().ok();
         let sys = self.sys.as_ref();
         Pulse {
-            host: System::host_name().unwrap_or_else(|_| "localhost".into()),
+            // SKETCH_PANEL_HOSTNAME relabels the sheet, e.g. for screenshots.
+            host: std::env::var("SKETCH_PANEL_HOSTNAME")
+                .ok()
+                .or_else(|| System::host_name().ok())
+                .unwrap_or_else(|| "localhost".into()),
             uptime_secs: System::uptime().unwrap_or(0),
             cpu_total: sys.map(|s| s.global_cpu_usage() / 100.0).unwrap_or(0.0),
             cores,

@@ -6,6 +6,25 @@ an engineering sheet, shows and changes the system: load, backups, the
 sched_ext scheduler, power, hardware, NixOS generations, and the computer-use
 session of coding agents.
 
+![The Pulse sheet: CPU package with cores hatched by load, memory drawn as a dimensioned module, network trace, sensors and pressure](docs/screenshots/pulse.png)
+
+| | |
+| --- | --- |
+| ![Backup sheet](docs/screenshots/backup.png) | ![Agent sheet with its pill](docs/screenshots/agent.png) |
+| **Backup**: each target's pipeline, runs as a revision table, ZFS snapshots | **Agent**: session states, capabilities, the pill above the sheet |
+| ![Scheduler sheet](docs/screenshots/scheduler.png) | ![Power sheet](docs/screenshots/power.png) |
+| **Scheduler**: sched_ext schedulers as a terminal strip, mode switch | **Power**: profile, governor, EPP, frequency cap, battery |
+| ![Hardware sheet](docs/screenshots/hardware.png) | ![NixOS sheet](docs/screenshots/nixos.png) |
+| **Hardware**: block diagram and parts list | **NixOS**: flake input ages, generations |
+
+The agent pill, a layer-shell overlay shown while a computer-use session or
+approval is live:
+
+![Agent pill](docs/screenshots/pill.png)
+
+The sheet follows the desktop's light/dark preference; these screenshots use
+the dark finish. In tall tiles the tables move under the drawing.
+
 It also contains the computer-use stack itself: a permission-gated Model
 Context Protocol (MCP) server (`sketchctl mcp`), a `zwlr_layer_shell_v1` agent
 pill, a virtual camera, and a neural voice queue.

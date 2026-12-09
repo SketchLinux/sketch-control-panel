@@ -187,7 +187,7 @@ fn r(x: f32, y: f32, w: f32, h: f32) -> Rectangle {
 
 impl PillCanvas<'_> {
     fn regions(&self) -> Vec<(Rectangle, PillHit)> {
-        let mut v = vec![(r(4.0, 4.0, 196.0, H - 8.0), PillHit::Open)];
+        let mut v = vec![(r(4.0, 4.0, 222.0, H - 8.0), PillHit::Open)];
         let Some(s) = self.snap else { return v };
         if !s.pending_approvals.is_empty() {
             v.push((r(W - 168.0, 9.0, 78.0, H - 18.0), PillHit::Approve(true)));
@@ -196,7 +196,7 @@ impl PillCanvas<'_> {
         }
         for (i, c) in Cap::ALL.iter().enumerate() {
             v.push((
-                r(206.0 + i as f32 * 32.0, 9.0, 28.0, H - 18.0),
+                r(232.0 + i as f32 * 32.0, 9.0, 28.0, H - 18.0),
                 PillHit::Cap(*c),
             ));
         }
@@ -290,9 +290,9 @@ impl canvas::Program<Msg> for PillCanvas<'_> {
             };
             pen.fill_circle(18.0, H / 2.0, 4.5, led);
             if state.hover == Some(PillHit::Open) {
-                pen.hatch(6.0, 6.0, 192.0, H - 12.0, 7.0, ink.ink3, 0.8);
+                pen.hatch(6.0, 6.0, 218.0, H - 12.0, 7.0, ink.ink3, 0.8);
             }
-            pen.text(30.0, H / 2.0 + 5.0, label, 14.0, FIG, ink.ink, Align::Left);
+            pen.text(30.0, H / 2.0 + 5.0, label, 13.0, FIG, ink.ink, Align::Left);
             let button =
                 |pen: &mut Pen<'_>, x: f32, w: f32, text: &str, strong: bool, hov: bool| {
                     if strong {
@@ -347,7 +347,7 @@ impl canvas::Program<Msg> for PillCanvas<'_> {
                     .enumerate()
                 {
                     let on = caps.is_some_and(|c| cap.get(c));
-                    let x = 206.0 + i as f32 * 32.0;
+                    let x = 232.0 + i as f32 * 32.0;
                     let hov = state.hover == Some(PillHit::Cap(*cap));
                     if on {
                         pen.rect(x, 9.0, 28.0, H - 18.0, ink.hi, if hov { 2.0 } else { 1.3 });
