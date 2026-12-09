@@ -143,13 +143,19 @@ pub async fn set_profile(profile: String) -> Result<(), String> {
         .map_err(short_err)
 }
 
-/// Runs `pkexec sketch-power <key> <value>`; the helper sits next to this binary.
+/// Runs `pkexec sketch-power <key> <value>`.
 pub async fn helper(key: &'static str, value: String) -> Result<(), String> {
+    pkexec("sketch-power", &[key, &value]).await
+}
+
+/// Runs one of the panel's privileged helpers, which sit next to this binary,
+/// under `pkexec`; the last line the helper writes to stderr is the error.
+pub async fn pkexec(name: &str, args: &[&str]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(short_err)?;
     let dir = exe.parent().ok_or("no binary directory")?;
-    let helper = dir.join("sketch-power");
+    let helper = dir.join(name);
     if !helper.exists() {
-        return Err("sketch-power helper is not installed".into());
+        return Err(format!("{name} helper is not installed"));
     }
     // User services may not have the setuid wrappers on PATH.
     let pkexec = if std::path::Path::new("/run/wrappers/bin/pkexec").exists() {
@@ -159,19 +165,24 @@ pub async fn helper(key: &'static str, value: String) -> Result<(), String> {
     };
     let out = tokio::process::Command::new(pkexec)
         .arg(&helper)
-        .arg(key)
-        .arg(&value)
+        .args(args)
         .output()
         .await
         .map_err(short_err)?;
     if out.status.success() {
         Ok(())
     } else {
-        let msg = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        Err(if msg.is_empty() {
-            format!("sketch-power exited with {}", out.status)
+        let msg = String::from_utf8_lossy(&out.stderr);
+        let last = msg
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim();
+        Err(if last.is_empty() {
+            format!("{name} exited with {}", out.status)
         } else {
-            short_err(msg)
+            short_err(last)
         })
     }
 }
