@@ -423,7 +423,7 @@ in
     environment.etc."sketch/backup.json".text = builtins.toJSON {
       targets = mapAttrsToList (name: t: {
         inherit name;
-        inherit (t) preset schedule;
+        inherit (t) preset schedule keep;
         unit = "restic-backups-${name}.service";
         remote =
           if presets.${t.preset}.label != null then presets.${t.preset}.label else remoteLabel t.repository;

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use iced::animation::Animation;
 use iced::futures::Stream;
+use iced::keyboard;
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Event, Geometry};
 use iced::window;
@@ -23,6 +24,7 @@ use uuid::Uuid;
 use crate::metrics::{Pulse, Sampler};
 use crate::pen::{self, Ink, Pen};
 use crate::sheets;
+use crate::sheets::backup::ui as backup_ui;
 use crate::sources::{
     self, backup::Backup, hardware::Hardware, nixos::Nixos, power::Power, sched::Sched, vpn::Vpn,
     wgconf::Secret,
@@ -146,6 +148,7 @@ pub enum Hit {
     BackupRun(usize),
     BackupTarget(usize),
     Vpn(sheets::vpn::VpnHit),
+    BackupUi(backup_ui::Act),
 }
 
 /// Fresh readings for one of the data-backed sheets.
@@ -177,6 +180,9 @@ pub enum Message {
     Acted(Result<String, String>),
     /// A pasted or picked WireGuard config: its file name and text.
     VpnLoaded(Result<Option<(String, Secret)>, String>),
+    BackupUi(Box<backup_ui::Event>),
+    /// A key typed into a form field of a sheet.
+    Key(backup_ui::Key),
     Exit,
 }
 
@@ -219,6 +225,7 @@ pub struct Panel {
     /// Which backup target the Backup sheet shows.
     pub backup_sel: usize,
     pub vpn: sheets::vpn::State,
+    pub backup_ui: backup_ui::Ui,
     exiting: bool,
 }
 
@@ -267,6 +274,7 @@ impl Panel {
             busy: false,
             backup_sel: 0,
             vpn: Default::default(),
+            backup_ui: backup_ui::Ui::default(),
             exiting: false,
         };
         let task = if b.minimized {
@@ -398,7 +406,10 @@ impl Panel {
                 match *d {
                     SheetData::Sched(s) => self.sched = Some(s),
                     SheetData::Power(s) => self.power = Some(s),
-                    SheetData::Backup(s) => self.backup = Some(s),
+                    SheetData::Backup(s) => {
+                        self.backup_ui.sync(&s);
+                        self.backup = Some(s);
+                    }
                     SheetData::Hardware(s) => self.hardware = Some(s),
                     SheetData::Nixos(s) => self.nixos = Some(s),
                     SheetData::Vpn(s) => self.vpn.data = Some(s),
@@ -414,6 +425,17 @@ impl Panel {
                 self.refresh()
             }
             Message::VpnLoaded(r) => self.on_vpn_loaded(r),
+            Message::BackupUi(e) => {
+                if self.backup_ui.event(*e) {
+                    self.refresh()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::Key(k) => self
+                .backup_ui
+                .key(k, self.backup.as_ref(), self.backup_sel)
+                .map(|e| Message::BackupUi(Box::new(e))),
             Message::Dark(d) => {
                 if self.dark.value() != d {
                     self.dark.go_mut(d, Instant::now());
@@ -519,6 +541,10 @@ impl Panel {
                 self.backup_sel = i;
                 Task::none()
             }
+            Hit::BackupUi(a) => self
+                .backup_ui
+                .act(a, self.backup.as_ref(), self.backup_sel)
+                .map(|e| Message::BackupUi(Box::new(e))),
             Hit::BackupRun(i) => {
                 let Some(unit) = self
                     .backup
@@ -779,6 +805,28 @@ impl SheetCanvas<'_> {
     }
 }
 
+/// A key press as form input.
+fn typed(
+    key: &keyboard::Key,
+    text: Option<&str>,
+    mods: keyboard::Modifiers,
+) -> Option<backup_ui::Key> {
+    use backup_ui::Key as K;
+    use keyboard::key::Named;
+    match key {
+        keyboard::Key::Named(Named::Backspace) => Some(K::Backspace),
+        keyboard::Key::Named(Named::Tab) => Some(K::Tab(mods.shift())),
+        keyboard::Key::Named(Named::Enter) => Some(K::Enter),
+        keyboard::Key::Named(Named::Escape) => Some(K::Escape),
+        keyboard::Key::Named(Named::ArrowUp) => Some(K::Up),
+        keyboard::Key::Named(Named::ArrowDown) => Some(K::Down),
+        keyboard::Key::Character(c) if mods.command() => (c.as_str() == "v").then_some(K::Paste),
+        _ => text
+            .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+            .map(|t| K::Char(t.to_owned())),
+    }
+}
+
 impl canvas::Program<Message> for SheetCanvas<'_> {
     type State = CanvasState;
 
@@ -801,6 +849,15 @@ impl canvas::Program<Message> for SheetCanvas<'_> {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => self
                 .hit_at(bounds, cursor)
                 .map(|h| canvas::Action::publish(Message::Hit(h)).and_capture()),
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                text,
+                ..
+            }) if self.panel.sheet == SheetId::Backup && self.panel.backup_ui.wants_keys() => {
+                typed(key, text.as_deref(), *modifiers)
+                    .map(|k| canvas::Action::publish(Message::Key(k)).and_capture())
+            }
             _ => None,
         }
     }

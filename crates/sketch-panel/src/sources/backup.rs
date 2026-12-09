@@ -1,7 +1,9 @@
-//! Backup: restic jobs from systemd (state, timers, journal history) and local
-//! ZFS snapshots read from each dataset's `.zfs/snapshot` directory.
+//! Backup: restic jobs from systemd (state, timers, journal history), local
+//! ZFS snapshots read from each dataset's `.zfs/snapshot` directory, and what
+//! the Backup sheet needs to change retention or add a target.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zbus::zvariant::OwnedObjectPath;
@@ -32,11 +34,21 @@ pub struct Job {
     pub next_us: u64,
     pub last_us: u64,
     pub runs: Vec<Run>,
+    /// `restic forget` flags from the module, such as `--keep-daily 7`.
+    pub keep: Vec<String>,
 }
+
+/// Copies kept per interval: hourly, daily, weekly for local snapshots;
+/// daily, weekly, monthly for a remote.
+pub type Counts = [u32; 3];
 
 #[derive(Debug, Clone, Default)]
 pub struct Dataset {
+    /// ZFS dataset name, when `zfs list` could tell.
+    pub name: String,
     pub mountpoint: String,
+    /// Space only the snapshots hold.
+    pub snap_bytes: Option<u64>,
     /// Snapshot times in seconds since the epoch, oldest first.
     pub snaps: Vec<i64>,
     pub manual: usize,
@@ -47,6 +59,29 @@ pub struct Backup {
     pub jobs: Vec<Job>,
     pub datasets: Vec<Dataset>,
     pub error: Option<String>,
+    /// zrepl's retention grid in effect, when it could be read.
+    pub local_keep: Option<Counts>,
+    pub host: Host,
+}
+
+#[derive(Debug, Clone)]
+pub struct Host {
+    pub name: String,
+    /// `hosts/<host>/panel.nix` of the configuration flake, or why there is none.
+    pub panel: Result<PathBuf, String>,
+    pub usb_unlock: bool,
+    pub tpm2: bool,
+}
+
+impl Default for Host {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            panel: Err("not read yet".into()),
+            usb_unlock: false,
+            tpm2: false,
+        }
+    }
 }
 
 pub fn now_us() -> u64 {
@@ -69,6 +104,8 @@ struct Target {
     preset: String,
     #[serde(default)]
     source: String,
+    #[serde(default)]
+    keep: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -150,6 +187,7 @@ async fn job(t: &Target) -> Result<Job, String> {
         remote: t.remote.clone(),
         preset: t.preset.clone(),
         source: t.source.clone(),
+        keep: t.keep.clone(),
         active: u.get_property("ActiveState").await.unwrap_or_default(),
         result: s.get_property("Result").await.unwrap_or_default(),
         ..Default::default()
@@ -276,13 +314,112 @@ fn datasets() -> Vec<Dataset> {
     out
 }
 
+/// Reads zrepl's pruning grid, `1x1h(keep=all) | 24x1h | 14x1d | 8x7d`, as
+/// hourly, daily and weekly counts. An interval the grid leaves out is 0.
+pub fn parse_grid(config: &str) -> Option<Counts> {
+    let value = config
+        .lines()
+        .find_map(|l| {
+            l.trim_start()
+                .trim_start_matches("- ")
+                .strip_prefix("grid:")
+        })?
+        .trim();
+    let value = value.trim_matches(|c| c == '"' || c == '\'');
+    let mut out = [0; 3];
+    for term in value.split('|').map(str::trim) {
+        if term.contains("keep=all") {
+            continue;
+        }
+        let (n, every) = term.split_once('x')?;
+        let slot = match every {
+            "1h" => 0,
+            "1d" | "24h" => 1,
+            "7d" | "1w" => 2,
+            _ => return None,
+        };
+        out[slot] = n.parse().ok()?;
+    }
+    Some(out)
+}
+
+/// Daily, weekly and monthly counts in `restic forget` flags; `--keep-within
+/// <n>d` counts as daily copies.
+pub fn remote_counts(flags: &[String]) -> Counts {
+    let words: Vec<&str> = flags.iter().flat_map(|f| f.split_whitespace()).collect();
+    let mut out = [0; 3];
+    for w in words.windows(2) {
+        let n = || w[1].parse::<u32>().ok();
+        match w[0] {
+            "--keep-daily" => out[0] = n().unwrap_or(0).max(out[0]),
+            "--keep-weekly" => out[1] = n().unwrap_or(0),
+            "--keep-monthly" => out[2] = n().unwrap_or(0),
+            "--keep-within" => {
+                if let Some(d) = w[1].strip_suffix('d').and_then(|d| d.parse::<u32>().ok()) {
+                    out[0] = out[0].max(d);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn host() -> Host {
+    let manifest: serde_json::Value = std::fs::read_to_string("/etc/sketch/panel.json")
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let c = super::hostnix::host_config();
+    Host {
+        panel: super::hostnix::panel_nix(&c),
+        name: c.host,
+        usb_unlock: manifest["usbUnlock"].as_bool().unwrap_or(false),
+        tpm2: super::read("/sys/class/tpm/tpm0/tpm_version_major").as_deref() == Some("2"),
+    }
+}
+
+/// Path of a system tool, for user services whose PATH may be short.
+pub fn system_tool(name: &str) -> PathBuf {
+    let p = PathBuf::from("/run/current-system/sw/bin").join(name);
+    if p.exists() { p } else { PathBuf::from(name) }
+}
+
+/// `(dataset, mountpoint, bytes held by snapshots)` for every ZFS filesystem.
+async fn zfs_usage() -> Vec<(String, String, u64)> {
+    let out = tokio::process::Command::new(system_tool("zfs"))
+        .args(["list", "-H", "-p", "-t", "filesystem"])
+        .args(["-o", "name,mountpoint,usedbysnapshots"])
+        .output()
+        .await;
+    let Ok(out) = out else { return Vec::new() };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let (n, m, u) = (f.next()?, f.next()?, f.next()?);
+            Some((n.to_owned(), m.to_owned(), u.parse().ok()?))
+        })
+        .collect()
+}
+
 pub async fn read_state() -> Backup {
     let mut b = Backup {
         datasets: tokio::task::spawn_blocking(datasets)
             .await
             .unwrap_or_default(),
+        local_keep: std::fs::read_to_string("/etc/zrepl/zrepl.yml")
+            .ok()
+            .and_then(|t| parse_grid(&t)),
+        host: host(),
         ..Default::default()
     };
+    for (name, mp, used) in zfs_usage().await {
+        if let Some(d) = b.datasets.iter_mut().find(|d| d.mountpoint == mp) {
+            d.name = name;
+            d.snap_bytes = Some(used);
+        }
+    }
     match units().await {
         Ok(us) => {
             for u in us {
@@ -308,4 +445,31 @@ pub async fn run_now(unit: String) -> Result<(), String> {
         .await
         .map(|_| ())
         .map_err(short_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_zrepl_grid() {
+        let yml = "jobs:\n- pruning:\n    keep:\n    - grid: 1x1h(keep=all) | 24x1h | 14x1d | 8x7d\n      regex: ^zrepl_\n";
+        assert_eq!(parse_grid(yml), Some([24, 14, 8]));
+        assert_eq!(
+            parse_grid("  grid: '1x1h(keep=all) | 3x1d'"),
+            Some([0, 3, 0])
+        );
+        assert_eq!(parse_grid("grid: 2x5m"), None);
+        assert_eq!(parse_grid("nothing"), None);
+    }
+
+    #[test]
+    fn reads_remote_flags() {
+        let f = |v: &[&str]| remote_counts(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            f(&["--keep-within 14d", "--keep-weekly 8", "--keep-monthly 6"]),
+            [14, 8, 6]
+        );
+        assert_eq!(f(&["--keep-daily", "7", "--keep-weekly 4"]), [7, 4, 0]);
+    }
 }

@@ -148,14 +148,31 @@ pub async fn helper(key: &'static str, value: String) -> Result<(), String> {
     pkexec("sketch-power", &[key, &value]).await
 }
 
-/// Runs one of the panel's privileged helpers, which sit next to this binary,
-/// under `pkexec`; the last line the helper writes to stderr is the error.
+/// Runs `pkexec <name> <args>`; the helper sits next to this binary.
 pub async fn pkexec(name: &str, args: &[&str]) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(short_err)?;
-    let dir = exe.parent().ok_or("no binary directory")?;
+    pkexec_input(name, args, None)
+        .await
+        .map(|_| ())
+        .map_err(|(_, e)| e)
+}
+
+/// Runs `pkexec <name> <args>` with `input` on standard input, so that
+/// secrets never appear on a command line. Returns the helper's last line of
+/// output, or its exit code and last line of errors.
+pub async fn pkexec_input(
+    name: &str,
+    args: &[&str],
+    input: Option<&str>,
+) -> Result<String, (Option<i32>, String)> {
+    use tokio::io::AsyncWriteExt;
+    let fail = |e: String| (None, e);
+    let exe = std::env::current_exe().map_err(|e| fail(short_err(e)))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| fail("no binary directory".into()))?;
     let helper = dir.join(name);
     if !helper.exists() {
-        return Err(format!("{name} helper is not installed"));
+        return Err(fail(format!("{name} helper is not installed")));
     }
     // User services may not have the setuid wrappers on PATH.
     let pkexec = if std::path::Path::new("/run/wrappers/bin/pkexec").exists() {
@@ -163,26 +180,50 @@ pub async fn pkexec(name: &str, args: &[&str]) -> Result<(), String> {
     } else {
         "pkexec"
     };
-    let out = tokio::process::Command::new(pkexec)
+    let mut child = tokio::process::Command::new(pkexec)
         .arg(&helper)
         .args(args)
-        .output()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| fail(short_err(e)))?;
+    if let Some(mut pipe) = child.stdin.take() {
+        if let Some(data) = input {
+            pipe.write_all(data.as_bytes())
+                .await
+                .map_err(|e| fail(format!("{name} input: {}", short_err(e))))?;
+        }
+        drop(pipe);
+    }
+    let out = child
+        .wait_with_output()
         .await
-        .map_err(short_err)?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        let msg = String::from_utf8_lossy(&out.stderr);
-        let last = msg
+        .map_err(|e| fail(short_err(e)))?;
+    let last = |b: &[u8]| {
+        String::from_utf8_lossy(b)
             .lines()
             .rev()
             .find(|l| !l.trim().is_empty())
             .unwrap_or("")
-            .trim();
-        Err(if last.is_empty() {
-            format!("{name} exited with {}", out.status)
-        } else {
-            short_err(last)
-        })
+            .trim()
+            .to_owned()
+    };
+    let code = out.status.code();
+    match code {
+        Some(0) => Ok(last(&out.stdout)),
+        // pkexec: the dialog was dismissed, or polkit said no.
+        Some(126 | 127) => Err((code, "not authorized".into())),
+        _ => {
+            let e = last(&out.stderr);
+            Err((
+                code,
+                if e.is_empty() {
+                    format!("{name} exited with {}", out.status)
+                } else {
+                    short_err(e)
+                },
+            ))
+        }
     }
 }

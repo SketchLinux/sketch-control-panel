@@ -15,6 +15,15 @@
   python3Packages,
   ffmpeg-headless,
   pipewire,
+  util-linux,
+  dosfstools,
+  e2fsprogs,
+  rclone,
+  curl,
+  wrapGAppsHook4,
+  gtk4,
+  webkitgtk_6_0,
+  glib-networking,
 }:
 
 let
@@ -33,6 +42,9 @@ let
     python3Packages.edge-tts
     ffmpeg-headless
     pipewire
+    # Backup sheet: cloud sign-in and remote checks.
+    rclone
+    curl
   ];
 
   # Loaded with dlopen by winit / wgpu at run time.
@@ -53,6 +65,9 @@ let
     buildInputs = [
       libxkbcommon
       wayland
+      # sketch-signin
+      gtk4
+      webkitgtk_6_0
     ];
     doCheck = false;
     meta = {
@@ -74,17 +89,28 @@ let
         "sketch-cli"
         "-p"
         "sketch-panel"
+        "-p"
+        "sketch-signin"
       ];
       nativeBuildInputs = common.nativeBuildInputs ++ [
         makeWrapper
         installShellFiles
+        wrapGAppsHook4
       ];
+      # HTTPS in the sign-in window.
+      buildInputs = common.buildInputs ++ [ glib-networking ];
+      # Only sketch-signin is a GTK program; it is wrapped below.
+      dontWrapGApps = true;
 
       env = {
         SKETCH_COMPILED_EDGE_TTS = "${python3Packages.edge-tts}/bin/edge-tts";
         SKETCH_COMPILED_FFMPEG = "${ffmpeg-headless}/bin/ffmpeg";
         SKETCH_COMPILED_PW_PLAY = "${pipewire}/bin/pw-play";
         SKETCH_PCI_IDS = "${hwdata}/share/hwdata/pci.ids";
+        # sketch-backup-helper runs under pkexec with a minimal PATH.
+        SKETCH_TOOL_UTIL_LINUX = "${lib.getBin util-linux}";
+        SKETCH_TOOL_DOSFSTOOLS = "${lib.getBin dosfstools}";
+        SKETCH_TOOL_E2FSPROGS = "${lib.getBin e2fsprogs}";
       };
 
       postInstall = ''
@@ -115,6 +141,9 @@ let
         wrapProgram "$out/bin/sketch-control-panel" \
           --prefix PATH : "${lib.makeBinPath runtimeTools}" \
           --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
+        wrapProgram "$out/bin/sketch-signin" \
+          "''${gappsWrapperArgs[@]}" \
+          --prefix PATH : "${lib.makeBinPath [ rclone ]}"
       '';
 
       meta = common.meta // {

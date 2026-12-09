@@ -14,8 +14,9 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
+use super::hostnix::{self, host_config, panel_nix};
 use super::wgconf::{Cidr, Conf, Secret};
-use super::{hostnix, proxy, read, short_err};
+use super::{proxy, short_err};
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
@@ -26,9 +27,6 @@ const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
 
 /// Socket of the `sketch-vpn status` service (see `nix/module.nix`).
 const STATUS_SOCKET: &str = "/run/sketch-control-panel/wireguard.sock";
-/// Written by the NixOS module: the configuration flake, host name, and the
-/// kill switch of the running system.
-const VPN_JSON: &str = "/etc/sketch/vpn.json";
 pub const KILL_SWITCH: &str = "sketch.vpn.killSwitch";
 
 #[derive(Debug, Clone, Default)]
@@ -345,56 +343,6 @@ fn sysfs_counters(iface: &str) -> Option<(u64, u64)> {
     ))
 }
 
-/// Configuration repository and host, as the NixOS module describes them.
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HostConfig {
-    pub flake: String,
-    pub host: String,
-    pub kill_switch: Option<bool>,
-}
-
-fn host_config() -> HostConfig {
-    let path = std::env::var("SKETCH_VPN_JSON").unwrap_or_else(|_| VPN_JSON.into());
-    if let Ok(text) = std::fs::read_to_string(path)
-        && let Ok(c) = serde_json::from_str::<HostConfig>(&text)
-    {
-        return c;
-    }
-    let flake = std::env::var("SKETCH_FLAKE_LOCK")
-        .ok()
-        .and_then(|l| {
-            Path::new(&l)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-        })
-        .unwrap_or_else(|| "/etc/nixos".into());
-    HostConfig {
-        flake,
-        host: read("/proc/sys/kernel/hostname").unwrap_or_default(),
-        kill_switch: None,
-    }
-}
-
-/// `hosts/<host>/panel.nix` under the flake, after checking that the host exists.
-fn panel_nix(c: &HostConfig) -> Result<PathBuf, String> {
-    if c.host.is_empty() || c.host.contains('/') || c.host.starts_with('.') {
-        return Err("the host name is not known".into());
-    }
-    // `/etc/nixos` is often a link to the repository; resolve it so git sees the real path.
-    let flake =
-        std::fs::canonicalize(&c.flake).map_err(|e| format!("{}: {}", c.flake, short_err(e)))?;
-    let dir = flake.join("hosts").join(&c.host);
-    if !dir.join("default.nix").exists() {
-        return Err(format!(
-            "{} has no hosts/{}/default.nix",
-            flake.display(),
-            c.host
-        ));
-    }
-    Ok(dir.join("panel.nix"))
-}
-
 fn kill_switch() -> KillSwitch {
     let c = host_config();
     let mut k = KillSwitch {
@@ -701,36 +649,11 @@ pub async fn write_kill_switch(on: bool) -> Result<(), String> {
         };
         let new =
             hostnix::set_bool(&old, KILL_SWITCH, on).map_err(|e| format!("panel.nix: {e}"))?;
-        let tmp = file.with_extension("nix.tmp");
-        std::fs::write(&tmp, new)
-            .and_then(|()| {
-                if let Ok(m) = std::fs::metadata(&file) {
-                    std::fs::set_permissions(&tmp, m.permissions())?;
-                }
-                std::fs::rename(&tmp, &file)
-            })
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                format!("{}: {}", file.display(), short_err(e))
-            })?;
-        if !existed {
-            track_in_git(&file);
-        }
+        hostnix::write(&file, &new, !existed)?;
         Ok(())
     })
     .await
     .map_err(short_err)?
-}
-
-/// A flake in git sees only tracked files, so a new `panel.nix` is added to the index.
-fn track_in_git(file: &Path) {
-    let Some(dir) = file.parent() else { return };
-    let _ = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["add", "--intent-to-add", "--"])
-        .arg(file)
-        .output();
 }
 
 /// Rebuilds the system with `pkexec sketch-vpn rebuild`, which asks polkit for an administrator.
