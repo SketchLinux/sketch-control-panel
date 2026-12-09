@@ -4,9 +4,11 @@
 
 pub mod backup;
 pub mod hardware;
+pub mod hostnix;
 pub mod nixos;
 pub mod power;
 pub mod sched;
+pub mod wgconf;
 
 use std::fs;
 use std::path::Path;
