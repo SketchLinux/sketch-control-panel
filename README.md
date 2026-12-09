@@ -71,8 +71,9 @@ dark (the XDG portal `color-scheme`). Pick a sheet from the column on the left:
 | S4 Agent | Computer-use session, capabilities, voice, camera, approvals, audit log | Start, pause, stop, capabilities, approvals, voice, camera |
 | S5 Scheduler | sched_ext schedulers from `scx_loader`, mode, flags per mode | Scheduler, mode, restore default, stop |
 | S6 Power | Power profile, governor, EPP, frequency limits, boost, battery | All of these |
-| S7 Hardware | Block diagram and parts list from sysfs | — |
-| S8 NixOS | Flake input ages, generations, reboot pending, failed units | — |
+| S7 VPN | WireGuard tunnels from NetworkManager: state, endpoint, last handshake, transfer, allowed IPs, DNS, autoconnect; the kill switch | Import a `.conf` (paste or pick a file), connect, disconnect, autoconnect, remove, kill switch |
+| S8 Hardware | Block diagram and parts list from sysfs | — |
+| S9 NixOS | Flake input ages, generations, reboot pending, failed units | — |
 
 Controls that change the system go through polkit. With the NixOS module,
 `services.sketch-control-panel.panel.controlUsers` (default: `mcp.users`) may use
@@ -80,6 +81,18 @@ them without a password from an active local session. cpufreq writes run the
 `sketch-power` helper, which accepts only `governor`, `epp`, `boost`, and
 `max-freq` with values the kernel advertises. Set `panel.flakeLock` if your
 configuration's `flake.lock` is not at `/etc/nixos/flake.lock`.
+
+The VPN sheet changes WireGuard profiles through NetworkManager, which asks
+polkit. A pasted or picked `.conf` is checked line by line before it is saved;
+the private key goes to NetworkManager and the panel does not show it again.
+Handshakes and transfer counters come from `sketch-vpn status`, a
+socket-activated service with only `CAP_NET_ADMIN` that reports peers without
+keys. The kill switch is the NixOS option `sketch.vpn.killSwitch`: the sheet
+writes it into `hosts/<hostName>/panel.nix` of the configuration flake (the
+directory of `panel.flakeLock`) and keeps the other settings in that file.
+`REBUILD TO APPLY` runs `pkexec sketch-vpn rebuild`, which switches to
+`<flake>#<hostName>` from `/etc/sketch/vpn.json`; polkit asks for an
+administrator password for it, also for `controlUsers`.
 
 ## Backups
 
