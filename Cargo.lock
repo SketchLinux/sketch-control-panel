@@ -3667,6 +3667,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sketch-draw"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "zbus",
+]
+
+[[package]]
 name = "sketch-mcp"
 version = "0.1.0"
 dependencies = [
@@ -3697,6 +3705,7 @@ dependencies = [
  "serde_json",
  "sketch-core",
  "sketch-daemon",
+ "sketch-draw",
  "sysinfo",
  "tokio",
  "tracing",

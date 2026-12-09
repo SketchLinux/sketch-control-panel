@@ -8,6 +8,7 @@ members = [
     "crates/sketch-daemon",
     "crates/sketch-cli",
     "crates/sketch-panel",
+    "crates/sketch-draw",
 ]
 
 [workspace.package]
@@ -24,6 +25,7 @@ sketch-voice = { path = "crates/sketch-voice" }
 sketch-wayland = { path = "crates/sketch-wayland" }
 sketch-mcp = { path = "crates/sketch-mcp" }
 sketch-daemon = { path = "crates/sketch-daemon" }
+sketch-draw = { path = "crates/sketch-draw" }
 
 anyhow = "1.0"
 atspi = { version = "0.30", features = ["tokio", "tracing", "zbus"] }
