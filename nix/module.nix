@@ -68,6 +68,9 @@ let
     });
   '';
 
+  # The configuration flake the NixOS sheet and `sketch-vpn rebuild` use.
+  configFlake = if cfg.panel.flakeLock != null then dirOf cfg.panel.flakeLock else "/etc/nixos";
+
   recommendedNiriLayerRule = {
     matches = [ { namespace = "^sketch-control-panel-overlay$"; } ];
     block-out-from = "screencast";
@@ -166,7 +169,12 @@ in
         type = types.nullOr types.str;
         default = null;
         example = "/srv/nixos-config/flake.lock";
-        description = "flake.lock the NixOS sheet reads input ages from (default `/etc/nixos/flake.lock`).";
+        description = ''
+          flake.lock the NixOS sheet reads input ages from (default `/etc/nixos/flake.lock`).
+          Its directory is the configuration flake: the VPN sheet writes the kill
+          switch into `hosts/<hostName>/panel.nix` there, and `sketch-vpn rebuild`
+          switches to `<flake>#<hostName>`.
+        '';
       };
     };
 
@@ -226,6 +234,56 @@ in
           ExecStart = "${cfg.package}/bin/sketch-control-panel --minimized";
           Restart = "on-failure";
           RestartSec = 2;
+        };
+      };
+    })
+
+    (mkIf cfg.enable {
+      # Read by the VPN sheet and by `sketch-vpn rebuild` (run as root through pkexec).
+      environment.etc."sketch/vpn.json".text = builtins.toJSON {
+        flake = configFlake;
+        host = config.networking.hostName;
+        killSwitch = lib.attrByPath [ "sketch" "vpn" "killSwitch" ] null config;
+      };
+
+      # Live WireGuard peer state (endpoint, last handshake, transfer counters)
+      # for the VPN sheet, without keys. Started on the first connection.
+      systemd.sockets.sketch-vpn-status = {
+        description = "WireGuard peer state for the Sketch Control Panel";
+        wantedBy = [ "sockets.target" ];
+        socketConfig = {
+          ListenStream = "/run/sketch-control-panel/wireguard.sock";
+          SocketMode = "0666";
+          DirectoryMode = "0755";
+        };
+      };
+      systemd.services.sketch-vpn-status = {
+        description = "WireGuard peer state for the Sketch Control Panel";
+        path = [ pkgs.wireguard-tools ];
+        serviceConfig = {
+          ExecStart = "${cfg.package}/bin/sketch-vpn status";
+          DynamicUser = true;
+          AmbientCapabilities = [ "CAP_NET_ADMIN" ];
+          CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
+          NoNewPrivileges = true;
+          ProtectSystem = "strict";
+          ProtectHome = true;
+          PrivateTmp = true;
+          PrivateDevices = true;
+          ProtectKernelModules = true;
+          ProtectKernelLogs = true;
+          ProtectControlGroups = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          RestrictAddressFamilies = [
+            "AF_UNIX"
+            "AF_NETLINK"
+          ];
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          LockPersonality = true;
+          MemoryDenyWriteExecute = true;
+          SystemCallArchitectures = "native";
         };
       };
     })

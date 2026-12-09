@@ -11,6 +11,7 @@ mod nixos;
 pub mod power;
 mod pulse;
 mod sched;
+pub mod vpn;
 
 use std::time::{Duration, Instant};
 
@@ -132,6 +133,7 @@ pub fn regions(p: &Panel, layout: &Layout) -> Vec<(Rectangle, Hit)> {
         SheetId::Scheduler => v.extend(sched::regions(p)),
         SheetId::Power => v.extend(power::regions(p)),
         SheetId::Backup => v.extend(backup::regions(p)),
+        SheetId::Vpn => v.extend(vpn::regions(p)),
         _ => {}
     }
     let mut out: Vec<(Rectangle, Hit)> = SheetId::ALL
@@ -178,6 +180,7 @@ fn content(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
         SheetId::Scheduler => sched::draw(pen, p, hover),
         SheetId::Power => power::draw(pen, p, hover),
         SheetId::Backup => backup::draw(pen, p, hover),
+        SheetId::Vpn => vpn::draw(pen, p, hover),
         SheetId::Hardware => hardware::draw(pen, p),
         SheetId::Nixos => nixos::draw(pen, p),
     }
@@ -366,6 +369,20 @@ pub fn icon(pen: &mut Pen<'_>, s: SheetId, x: f32, y: f32, c: iced::Color) {
                 l(pen, &[(17.0, k), (21.0, k)]);
             }
         }
+        SheetId::Vpn => {
+            // A padlock: shackle over a body.
+            let pts: Vec<(f32, f32)> = (0..=12)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
+                    (12.0 + 5.0 * a.cos(), 10.0 + 5.0 * a.sin())
+                })
+                .collect();
+            l(pen, &pts);
+            l(pen, &[(7.0, 10.0), (7.0, 11.0)]);
+            l(pen, &[(17.0, 10.0), (17.0, 11.0)]);
+            pen.rect(x + 4.0, y + 11.0, 16.0, 10.0, c, w);
+            l(pen, &[(12.0, 14.0), (12.0, 18.0)]);
+        }
         SheetId::Nixos => {
             l(
                 pen,
@@ -423,7 +440,7 @@ fn title_block(pen: &mut Pen<'_>, p: &Panel, l: &Layout) {
         120.0,
         44.0,
         "SHEET",
-        format!("{} / 8", p.sheet.number()),
+        format!("{} / {}", p.sheet.number(), SheetId::ALL.len()),
         false,
     );
     let host = if p.pulse.host.is_empty() {
@@ -502,7 +519,8 @@ fn index(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
     );
     let (x, y) = (124.0, 126.0);
     let c = pen.ink.ink;
-    pen.draw_rect(x, y, 640.0, 24.0 + 8.0 * 40.0, c, 1.2);
+    let rows_h = SheetId::ALL.len() as f32 * 40.0;
+    pen.draw_rect(x, y, 640.0, 24.0 + rows_h, c, 1.2);
     pen.line(x, y + 24.0, x + 640.0, y + 24.0, c, 1.0);
     for (cx, h) in [
         (0.0, "SHEET"),
@@ -513,7 +531,7 @@ fn index(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
         pen.text(x + cx + 8.0, y + 17.0, h, 12.0, LETTER_BOLD, c, Align::Left);
     }
     for cx in [70.0, 250.0, 560.0] {
-        pen.line(x + cx, y, x + cx, y + 24.0 + 320.0, c, 1.0);
+        pen.line(x + cx, y, x + cx, y + 24.0 + rows_h, c, 1.0);
     }
     let what = |s: SheetId| match s {
         SheetId::Index => "This list",
@@ -522,6 +540,7 @@ fn index(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
         SheetId::Agent => "Computer-use session and approvals",
         SheetId::Scheduler => "sched_ext scheduler and mode",
         SheetId::Power => "Power profile, EPP, boost",
+        SheetId::Vpn => "WireGuard tunnels and kill switch",
         SheetId::Hardware => "Devices in this machine",
         SheetId::Nixos => "Generation and flake inputs",
     };

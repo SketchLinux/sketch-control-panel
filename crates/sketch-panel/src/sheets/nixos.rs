@@ -1,4 +1,4 @@
-//! Sheet 8: NixOS. Flake input ages as a bar chart, the running system,
+//! Sheet 9: NixOS. Flake input ages as a bar chart, the running system,
 //! generations as a revision table, and failed units.
 
 use std::time::{SystemTime, UNIX_EPOCH};
