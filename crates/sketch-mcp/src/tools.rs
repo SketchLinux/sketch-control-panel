@@ -126,7 +126,7 @@ pub fn definitions() -> Vec<Tool> {
         .with_annotations(rw()),
         Tool::new(
             CAPTURE_SCREEN,
-            "Capture a Wayland output via zwlr_screencopy_manager_v1 (requires an active, \
+            "Capture a Wayland output via ext_image_copy_capture_manager_v1 (requires an active, \
              unpaused session with screen_capture enabled). Returns a PNG image and the \
              geometry that maps image pixels to the output. `region` captures a part of the \
              output at higher detail. `settle_ms` waits until the screen stops changing. `marks` \
@@ -186,7 +186,7 @@ pub fn definitions() -> Vec<Tool> {
         .with_annotations(rw()),
         Tool::new(
             VIRTUAL_CAMERA,
-            "Inspect, list_devices, start, or stop feeding Wayland screencopy frames into a \
+            "Inspect, list_devices, start, or stop feeding captured Wayland frames into a \
              v4l2loopback virtual camera (/dev/video*). Automatically switches to a Material 3 \
              paused slate while the session is paused.",
             portable(schema_for_type::<VirtualCameraRequest>()),

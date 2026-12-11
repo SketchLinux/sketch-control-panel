@@ -137,7 +137,7 @@ impl DesktopBackend {
             }),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("Wayland screencopy timed out"))?;
+        .map_err(|_| anyhow::anyhow!("Wayland capture timed out"))?;
         let resp = join_res??;
 
         if let Some(region) = resp.region {

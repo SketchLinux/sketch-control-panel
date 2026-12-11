@@ -32,7 +32,7 @@ let
 
   recommendedNiriLayerRuleKdl = ''
     // Hide the top-centered layer-shell control pill from screencasts and
-    // screencopy captures while keeping it visible to the local operator.
+    // screen captures while keeping it visible to the local operator.
     layer-rule {
         match namespace="^sketch-control-panel-overlay$"
         block-out-from "screencast"
