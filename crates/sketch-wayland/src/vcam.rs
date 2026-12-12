@@ -1,4 +1,4 @@
-//! Async `tokio` `v4l2loopback` virtual camera controller feeding `zwlr_screencopy`
+//! Async `tokio` `v4l2loopback` virtual camera controller feeding `ext-image-copy-capture-v1`
 //! frames and swapping to the Material 3 "SESSION PAUSED" slate when paused.
 
 use std::fs;
@@ -15,7 +15,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
 use tokio::time::{MissedTickBehavior, timeout};
 
-use crate::capture::{CapturedFrame, ScreencopySession};
+use crate::capture::{CaptureSession, CapturedFrame};
 use crate::slate::render_paused_slate;
 
 const DEFAULT_FPS: u32 = 20;
@@ -248,17 +248,17 @@ async fn run_vcam_async(
     stop_notify: Arc<Notify>,
     paused_flag: Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
-    // Isolate synchronous Wayland `ScreencopySession` dispatches inside `spawn_blocking`,
+    // Isolate synchronous Wayland `CaptureSession` dispatches inside `spawn_blocking`,
     // communicating with the async `tokio` FFmpeg writer over a bounded 1-frame channel.
     let (req_tx, mut req_rx) = mpsc::channel::<oneshot::Sender<anyhow::Result<CapturedFrame>>>(1);
     let out_for_cap = output.clone();
     tokio::task::spawn_blocking(move || {
-        let mut session_opt: Option<ScreencopySession> = None;
+        let mut session_opt: Option<CaptureSession> = None;
         while let Some(reply_tx) = req_rx.blocking_recv() {
             let res = (|| -> anyhow::Result<CapturedFrame> {
                 let s = match session_opt.as_mut() {
                     Some(existing) => existing,
-                    None => session_opt.insert(ScreencopySession::connect()?),
+                    None => session_opt.insert(CaptureSession::connect()?),
                 };
                 s.capture_rgba(out_for_cap.as_deref(), true)
             })();
@@ -274,11 +274,11 @@ async fn run_vcam_async(
         req_tx
             .send(tx)
             .await
-            .map_err(|_| anyhow::anyhow!("screencopy producer closed"))?;
+            .map_err(|_| anyhow::anyhow!("capture producer closed"))?;
         timeout(Duration::from_secs(3), rx)
             .await
-            .context("screencopy frame timed out")?
-            .context("screencopy producer dropped reply")?
+            .context("capture frame timed out")?
+            .context("capture producer dropped reply")?
     };
 
     let first = capture_next().await?;

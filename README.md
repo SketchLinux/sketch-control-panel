@@ -35,7 +35,7 @@ pill, a virtual camera, and a neural voice queue.
 - **`zwlr_layer_shell_v1` Top Control Pill**: An overlay-layer Wayland surface (`namespace = "sketch-control-panel-overlay"`, `keyboard_mode = NONE`, `exclusive_zone = 0`) sits cleanly below top status bars, never appears in `niri`'s window switcher or tiling layout, never steals keyboard focus when clicked, and displays a live countdown timer, granular capability toggles, and **Pause** / **Resume** / **Stop** controls.
 - **Standalone Pure-Rust `sketchctl` CLI**: Fast (`<2ms` startup) GTK-free command-line interface and `sketchctl mcp` stdio bridge with aligned ANSI tables, `--json`, `--color`, `sketchctl doctor`, and shell completions for bash, fish, and zsh.
 - **Granular Capability Switches & Window Pinning**:
-  - **Screen Capture** (`zwlr_screencopy_manager_v1` 1:1 logical PNG screenshots)
+  - **Screen Capture** (`ext-image-copy-capture-v1` 1:1 logical PNG screenshots)
   - **AT-SPI Accessibility** (`odilia-app/atspi` with P2P direct peer sockets enabled, automatic D-Bus broker fallback, NixOS AppArmor accessibility rules, bounded node budget, per-call timeouts, and `ActionProxy`-first invocation)
   - **Input Synthesis** (`zwlr_virtual_pointer_manager_v1`, `zwp_virtual_keyboard_manager_v1` with dynamic Unicode XKB slots, and `$NIRI_SOCKET` window actions, rejecting coordinates inside `sketch-control-panel` windows or the top layer-shell pill plus a 12px margin)
   - **Virtual Camera** (`v4l2loopback` video feed that switches immediately to a Material 3 "SESSION PAUSED" slate when paused)
@@ -51,7 +51,7 @@ pill, a virtual camera, and a neural voice queue.
 
 - `crates/sketch-core`: Lease state machine, approval queue, audit ring buffer, DankMaterialShell Material You token loader, and Unix socket IPC (`$XDG_RUNTIME_DIR/sketch-control-panel/daemon.sock`).
 - `crates/sketch-voice`: Sequential neural TTS synthesis, loudness normalization, and PipeWire playback queue.
-- `crates/sketch-wayland`: `$NIRI_SOCKET` IPC, `zwlr_screencopy_manager_v1` capture, virtual pointer/keyboard synthesis, `v4l2loopback` controller, and AppArmor-compatible AT-SPI2 client.
+- `crates/sketch-wayland`: `$NIRI_SOCKET` IPC, `ext-image-copy-capture-v1` capture, virtual pointer/keyboard synthesis, `v4l2loopback` controller, and AppArmor-compatible AT-SPI2 client.
 - `crates/sketch-daemon`: Async IPC daemon core orchestrating leases, Wayland subsystems, virtual camera streaming, and voice playback.
 - `crates/sketch-mcp`: `rmcp` stdio server and idempotent installer for Claude Code, Codex, and Antigravity.
 - `crates/sketch-cli`: Standalone pure-Rust `sketchctl` CLI (`status`, `doctor`, `start`, `pause`, `resume`, `stop`, `toggle`, `pin`, `windows`, `outputs`, `approve`, `deny`, `speak`, `mute`, `gui`, `headless`, `mcp`, `completions`).
