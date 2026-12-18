@@ -3999,6 +3999,7 @@ name = "sketch-daemon"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "nix",
  "serde",
  "serde_json",
  "sketch-core",
@@ -4007,6 +4008,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -4070,6 +4072,8 @@ name = "sketch-voice"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "serde",
+ "serde_json",
  "sketch-core",
  "tempfile",
  "tokio",

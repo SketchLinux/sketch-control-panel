@@ -1,11 +1,12 @@
 //! Sheet 4: Agent. The computer-use session as a state diagram, a rotary
-//! switch for session length, capability switches, voice and camera, change
-//! requests (approvals) and the audit log as a revision table.
+//! switch for session length, a Host/Nested target selector, capability switches
+//! (including Microphone), voice/camera, active nested workspaces, change
+//! requests (approvals), and the audit log as a revision table.
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use iced::Rectangle;
-use sketch_core::{AuditOutcome, LeaseState};
+use sketch_core::{AuditOutcome, LeaseState, SessionTargetMode};
 
 use super::{header, notes, rect};
 use crate::app::{Cap, DURATIONS, Hit, Panel};
@@ -67,22 +68,54 @@ const SW_CX: f32 = 160.0;
 const SW_CY: f32 = 574.0;
 const SW_R: f32 = 70.0;
 
+const TARGET_HOST_BTN: Rectangle = Rectangle {
+    x: 332.0,
+    y: 536.0,
+    width: 132.0,
+    height: 26.0,
+};
+const TARGET_NESTED_BTN: Rectangle = Rectangle {
+    x: 332.0,
+    y: 570.0,
+    width: 132.0,
+    height: 26.0,
+};
+
 fn throw_pos(i: usize) -> (f32, f32) {
     let a = (-33.0 + i as f32 * 22.0).to_radians();
     (SW_CX + SW_R * a.cos(), SW_CY + SW_R * a.sin())
 }
 
 fn cap_row(i: usize) -> f32 {
-    180.0 + i as f32 * 34.0
+    178.0 + i as f32 * 31.0
 }
 
-const APPROVE: Rectangle = Rectangle {
+const APPROVE_NESTED: Rectangle = Rectangle {
+    x: 842.0,
+    y: 196.0,
+    width: 102.0,
+    height: 30.0,
+};
+const APPROVE_HOST: Rectangle = Rectangle {
+    x: 950.0,
+    y: 196.0,
+    width: 98.0,
+    height: 30.0,
+};
+const DENY_THREE: Rectangle = Rectangle {
+    x: 1054.0,
+    y: 196.0,
+    width: 102.0,
+    height: 30.0,
+};
+
+const APPROVE_TWO: Rectangle = Rectangle {
     x: 846.0,
     y: 196.0,
     width: 150.0,
     height: 30.0,
 };
-const DENY: Rectangle = Rectangle {
+const DENY_TWO: Rectangle = Rectangle {
     x: 1006.0,
     y: 196.0,
     width: 150.0,
@@ -91,17 +124,28 @@ const DENY: Rectangle = Rectangle {
 
 pub fn regions(p: &Panel) -> Vec<(Rectangle, Hit)> {
     let mut v = Vec::new();
+    let is_host_panel = p.nested_workspace.is_none();
     match state(p) {
         State::Stopped => {
             v.push((T_START, Hit::Start));
             for i in 0..DURATIONS.len() {
                 let (x, y) = throw_pos(i);
-                v.push((rect(x - 8.0, y - 12.0, 130.0, 24.0), Hit::Duration(i)));
+                v.push((rect(x - 8.0, y - 12.0, 110.0, 24.0), Hit::Duration(i)));
+            }
+            if is_host_panel {
+                v.push((TARGET_HOST_BTN, Hit::StartTarget(SessionTargetMode::Host)));
+                v.push((
+                    TARGET_NESTED_BTN,
+                    Hit::StartTarget(SessionTargetMode::Nested),
+                ));
             }
         }
         State::Active => {
             v.push((T_STOP_A, Hit::Stop));
             v.push((T_PAUSE, Hit::Pause));
+            if is_host_panel && p.start_target == SessionTargetMode::Nested {
+                v.push((T_START, Hit::Start));
+            }
         }
         State::Paused => {
             v.push((T_STOP_P, Hit::Stop));
@@ -110,14 +154,37 @@ pub fn regions(p: &Panel) -> Vec<(Rectangle, Hit)> {
     }
     if p.lease_caps().is_some() {
         for (i, c) in Cap::ALL.iter().enumerate() {
-            v.push((rect(500.0, cap_row(i) - 16.0, 300.0, 30.0), Hit::Cap(*c)));
+            v.push((rect(500.0, cap_row(i) - 15.0, 300.0, 28.0), Hit::Cap(*c)));
         }
     }
     v.push((rect(500.0, 380.0, 300.0, 30.0), Hit::Mute));
     v.push((rect(500.0, 414.0, 300.0, 30.0), Hit::Camera));
+
+    if is_host_panel {
+        for (i, _) in p.snap.nested_workspaces.iter().take(4).enumerate() {
+            let ry = 548.0 + i as f32 * 24.0;
+            v.push((rect(738.0, ry, 62.0, 20.0), Hit::StopNested(i)));
+        }
+    }
+
     if let Some(a) = p.snap.pending_approvals.first() {
-        v.push((APPROVE, Hit::Approve(a.id, true)));
-        v.push((DENY, Hit::Approve(a.id, false)));
+        if is_host_panel {
+            v.push((
+                APPROVE_NESTED,
+                Hit::Approve(a.id, Some(SessionTargetMode::Nested)),
+            ));
+            v.push((
+                APPROVE_HOST,
+                Hit::Approve(a.id, Some(SessionTargetMode::Host)),
+            ));
+            v.push((DENY_THREE, Hit::Approve(a.id, None)));
+        } else {
+            v.push((
+                APPROVE_TWO,
+                Hit::Approve(a.id, Some(SessionTargetMode::Nested)),
+            ));
+            v.push((DENY_TWO, Hit::Approve(a.id, None)));
+        }
     }
     v
 }
@@ -141,6 +208,11 @@ fn mmss(secs: i64) -> String {
 pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
     let ink = pen.ink;
     let st = state(p);
+    let is_host_panel = p.nested_workspace.is_none();
+    let scope_badge = match p.nested_workspace.as_deref() {
+        Some(ws) => format!("NESTED WORKSPACE {} · ", ws.to_uppercase()),
+        None => String::new(),
+    };
     let reason = match &p.snap.lease {
         LeaseState::Active {
             reason: Some(r), ..
@@ -156,11 +228,11 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
         State::Paused => "PAUSED",
     };
     let sub = if reason.is_empty() {
-        format!("COMPUTER-USE SESSION · {st_name}")
+        format!("{scope_badge}COMPUTER-USE SESSION · {st_name}")
     } else {
         format!(
-            "COMPUTER-USE SESSION · {st_name} · {}",
-            reason.chars().take(60).collect::<String>()
+            "{scope_badge}COMPUTER-USE SESSION · {st_name} · {}",
+            reason.chars().take(54).collect::<String>()
         )
     };
     header(pen, "AGENT", &sub);
@@ -257,7 +329,9 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
             Align::Center,
         );
     };
-    tlabel(pen, T_START, "START", st == State::Stopped, Hit::Start);
+    let can_start = st == State::Stopped
+        || (is_host_panel && st == State::Active && p.start_target == SessionTargetMode::Nested);
+    tlabel(pen, T_START, "START", can_start, Hit::Start);
     tlabel(pen, T_STOP_A, "STOP", st == State::Active, Hit::Stop);
     tlabel(pen, T_STOP_P, "STOP", st == State::Paused, Hit::Stop);
     tlabel(pen, T_PAUSE, "PAUSE", st == State::Active, Hit::Pause);
@@ -330,8 +404,8 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
             pen.dim_label(
                 tx0,
                 ty + 56.0,
-                "NO SESSION. PICK A LENGTH BELOW, THEN START.",
-                12.0,
+                "NO SESSION. PICK LENGTH & TARGET BELOW, THEN START.",
+                11.5,
             );
         }
     }
@@ -364,7 +438,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
             x + 28.0,
             y + 4.5,
             *lab,
-            14.0,
+            13.5,
             if hov { LETTER_BOLD } else { LETTER },
             c,
             Align::Left,
@@ -380,6 +454,49 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
         2.6,
     );
     pen.terminal(SW_CX, SW_CY, 6.0, ink.ink);
+
+    // ---- S2: start target selector (Host vs Nested) ----
+    if is_host_panel {
+        pen.title(332.0, 506.0, "S2 — START TARGET");
+        pen.dim_label(332.0, 522.0, "ISOLATE OR FULL DESKTOP", 11.0);
+        for (r, label, mode) in [
+            (TARGET_HOST_BTN, "HOST DESKTOP", SessionTargetMode::Host),
+            (
+                TARGET_NESTED_BTN,
+                "NEW NESTED NIRI",
+                SessionTargetMode::Nested,
+            ),
+        ] {
+            let sel = p.start_target == mode;
+            let hov = hover == Some(Hit::StartTarget(mode));
+            if sel {
+                pen.fill_rect(r.x, r.y, r.width, r.height, ink.hi);
+                pen.text(
+                    r.x + r.width / 2.0,
+                    r.y + 17.5,
+                    label,
+                    12.0,
+                    LETTER_BOLD,
+                    ink.paper,
+                    Align::Center,
+                );
+            } else {
+                if hov {
+                    pen.hatch(r.x, r.y, r.width, r.height, 6.0, ink.ink3, 0.8);
+                }
+                pen.rect(r.x, r.y, r.width, r.height, ink.ink, 1.1);
+                pen.text(
+                    r.x + r.width / 2.0,
+                    r.y + 17.5,
+                    label,
+                    12.0,
+                    LETTER_BOLD,
+                    ink.ink,
+                    Align::Center,
+                );
+            }
+        }
+    }
 
     // ---- Detail B: capabilities ----
     pen.title(500.0, 136.0, "DETAIL B — CAPABILITIES");
@@ -401,6 +518,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
             "ACCESSIBILITY TREE",
             "INPUT",
             "VIRTUAL CAMERA",
+            "MICROPHONE",
         ])
         .enumerate()
     {
@@ -411,7 +529,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
             0.0
         };
         if hover == Some(Hit::Cap(*cap)) {
-            pen.hatch(500.0, y - 16.0, 300.0, 30.0, 8.0, ink.ink3, 0.8);
+            pen.hatch(500.0, y - 15.0, 300.0, 28.0, 8.0, ink.ink3, 0.8);
         }
         pen.spst(
             520.0,
@@ -428,13 +546,15 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
     if hover == Some(Hit::Mute) {
         pen.hatch(500.0, 380.0, 300.0, 30.0, 8.0, ink.ink3, 0.8);
     }
-    pen.spst(
-        520.0,
-        396.0,
-        voice_on,
-        "VOICE",
-        if voice_on > 0.5 { "ON" } else { "MUTED" },
-    );
+    let v = &p.snap.voice;
+    let voice_badge = if v.live_mode {
+        "HARNESS LIVE"
+    } else if voice_on > 0.5 {
+        "ON"
+    } else {
+        "MUTED"
+    };
+    pen.spst(520.0, 396.0, voice_on, "VOICE", voice_badge);
     let cam = if p.snap.virtual_camera.running {
         1.0
     } else {
@@ -450,18 +570,25 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
         "CAMERA FEED",
         if cam > 0.5 { "ON" } else { "OFF" },
     );
-    let v = &p.snap.voice;
-    let speaking = if v.speaking { "SPEAKING" } else { "IDLE" };
+    let activity = if v.live_mode {
+        "HARNESS LIVE VOICE"
+    } else if v.listening {
+        "LISTENING (MIC)"
+    } else if v.speaking {
+        "SPEAKING"
+    } else {
+        "IDLE"
+    };
     pen.fig(
         500.0,
         466.0,
-        format!("{speaking} · QUEUE {}", v.queue_depth),
+        format!("{activity} · QUEUE {}", v.queue_depth),
         12.0,
         ink.ink2,
         Align::Left,
     );
-    if let Some(u) = v.recent_utterances.last() {
-        let line: String = u.text.chars().take(52).collect();
+    if let Some(u) = v.recent_utterances.first() {
+        let line: String = u.text.chars().take(50).collect();
         pen.text(
             500.0,
             486.0,
@@ -474,6 +601,55 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
     }
     if let Some(dev) = &p.snap.virtual_camera.device {
         pen.fig(500.0, 506.0, dev.clone(), 11.0, ink.ink2, Align::Left);
+    }
+
+    // ---- Detail D: active nested workspaces (on Host sheet) ----
+    if is_host_panel && !p.snap.nested_workspaces.is_empty() {
+        pen.title(500.0, 534.0, "DETAIL D — NESTED WORKSPACES");
+        for (i, ws) in p.snap.nested_workspaces.iter().take(4).enumerate() {
+            let ry = 548.0 + i as f32 * 24.0;
+            let rem = ws
+                .remaining_seconds
+                .map(|r| mmss(r as i64))
+                .unwrap_or_else(|| "∞".into());
+            let tag = match ws.label.as_deref() {
+                Some(l) if !l.is_empty() => {
+                    format!(
+                        "{} ({}) · {} · {rem}",
+                        ws.session_id.to_uppercase(),
+                        l,
+                        ws.lease_status.to_uppercase()
+                    )
+                }
+                _ => format!(
+                    "{} · {} · {rem}",
+                    ws.session_id.to_uppercase(),
+                    ws.lease_status.to_uppercase()
+                ),
+            };
+            pen.fig(
+                500.0,
+                ry + 14.0,
+                tag.chars().take(34).collect::<String>(),
+                11.5,
+                ink.ink,
+                Align::Left,
+            );
+            let hov = hover == Some(Hit::StopNested(i));
+            if hov {
+                pen.hatch(738.0, ry, 62.0, 20.0, 5.0, ink.ink3, 0.8);
+            }
+            pen.rect(738.0, ry, 62.0, 20.0, ink.hi, 1.1);
+            pen.text(
+                769.0,
+                ry + 14.5,
+                "CLOSE",
+                11.0,
+                LETTER_BOLD,
+                ink.hi,
+                Align::Center,
+            );
+        }
     }
 
     // ---- Right column: change request, then audit log ----
@@ -514,7 +690,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
         }
         let mut want = Vec::new();
         if req.capabilities.allow_capture {
-            want.push("CAPTURE");
+            want.push("CAP");
         }
         if req.capabilities.allow_atspi {
             want.push("A11Y");
@@ -523,16 +699,23 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
             want.push("INPUT");
         }
         if req.capabilities.allow_virtual_camera {
-            want.push("CAMERA");
+            want.push("CAM");
+        }
+        if req.capabilities.allow_microphone {
+            want.push("MIC");
         }
         let dur = req
             .duration_secs
             .map(|s| mmss(s as i64))
             .unwrap_or_else(|| "NO LIMIT".into());
+        let pref_label = match req.preferred_target {
+            SessionTargetMode::Host => "PREF HOST",
+            SessionTargetMode::Nested => "PREF NESTED",
+        };
         pen.fig(
             x + 14.0,
             y + 116.0,
-            format!("{} · {dur}", want.join(" + ")),
+            format!("{pref_label} · {} · {dur}", want.join("+")),
             11.0,
             ink.ink2,
             Align::Left,
@@ -547,42 +730,100 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
                 Align::Left,
             );
         }
-        for (r, text, hit) in [
-            (APPROVE, "APPROVE", Hit::Approve(req.id, true)),
-            (DENY, "DENY", Hit::Approve(req.id, false)),
-        ] {
-            let hov = hover == Some(hit);
-            if text == "APPROVE" {
-                pen.fill_rect(
-                    r.x,
-                    r.y,
-                    r.width,
-                    r.height,
-                    if hov { ink.ink } else { ink.hi },
-                );
-                pen.text(
-                    r.x + r.width / 2.0,
-                    r.y + 20.0,
-                    text,
-                    15.0,
-                    LETTER_BOLD,
-                    ink.paper,
-                    Align::Center,
-                );
-            } else {
-                if hov {
-                    pen.hatch(r.x, r.y, r.width, r.height, 7.0, ink.ink3, 0.9);
+
+        if is_host_panel {
+            for (r, text, strong, hit) in [
+                (
+                    APPROVE_NESTED,
+                    "NESTED",
+                    req.preferred_target == SessionTargetMode::Nested,
+                    Hit::Approve(req.id, Some(SessionTargetMode::Nested)),
+                ),
+                (
+                    APPROVE_HOST,
+                    "HOST",
+                    req.preferred_target == SessionTargetMode::Host,
+                    Hit::Approve(req.id, Some(SessionTargetMode::Host)),
+                ),
+                (DENY_THREE, "DENY", false, Hit::Approve(req.id, None)),
+            ] {
+                let hov = hover == Some(hit);
+                if strong {
+                    pen.fill_rect(
+                        r.x,
+                        r.y,
+                        r.width,
+                        r.height,
+                        if hov { ink.ink } else { ink.hi },
+                    );
+                    pen.text(
+                        r.x + r.width / 2.0,
+                        r.y + 20.0,
+                        text,
+                        14.0,
+                        LETTER_BOLD,
+                        ink.paper,
+                        Align::Center,
+                    );
+                } else {
+                    if hov {
+                        pen.hatch(r.x, r.y, r.width, r.height, 7.0, ink.ink3, 0.9);
+                    }
+                    pen.rect(r.x, r.y, r.width, r.height, ink.ink, 1.3);
+                    pen.text(
+                        r.x + r.width / 2.0,
+                        r.y + 20.0,
+                        text,
+                        14.0,
+                        LETTER_BOLD,
+                        ink.ink,
+                        Align::Center,
+                    );
                 }
-                pen.rect(r.x, r.y, r.width, r.height, ink.ink, 1.3);
-                pen.text(
-                    r.x + r.width / 2.0,
-                    r.y + 20.0,
-                    text,
-                    15.0,
-                    LETTER_BOLD,
-                    ink.ink,
-                    Align::Center,
-                );
+            }
+        } else {
+            for (r, text, strong, hit) in [
+                (
+                    APPROVE_TWO,
+                    "APPROVE",
+                    true,
+                    Hit::Approve(req.id, Some(SessionTargetMode::Nested)),
+                ),
+                (DENY_TWO, "DENY", false, Hit::Approve(req.id, None)),
+            ] {
+                let hov = hover == Some(hit);
+                if strong {
+                    pen.fill_rect(
+                        r.x,
+                        r.y,
+                        r.width,
+                        r.height,
+                        if hov { ink.ink } else { ink.hi },
+                    );
+                    pen.text(
+                        r.x + r.width / 2.0,
+                        r.y + 20.0,
+                        text,
+                        15.0,
+                        LETTER_BOLD,
+                        ink.paper,
+                        Align::Center,
+                    );
+                } else {
+                    if hov {
+                        pen.hatch(r.x, r.y, r.width, r.height, 7.0, ink.ink3, 0.9);
+                    }
+                    pen.rect(r.x, r.y, r.width, r.height, ink.ink, 1.3);
+                    pen.text(
+                        r.x + r.width / 2.0,
+                        r.y + 20.0,
+                        text,
+                        15.0,
+                        LETTER_BOLD,
+                        ink.ink,
+                        Align::Center,
+                    );
+                }
             }
         }
         top = 256.0;
@@ -665,7 +906,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
         pen,
         &[
             "THE AGENT CANNOT CLICK THIS WINDOW OR THE PILL.",
-            "PAUSE FREEZES THE TIMER AND SHOWS THE CAMERA A PAUSED SLATE.",
+            "NESTED APPROVALS LAUNCH A SEPARATE NIRI WORKSPACE WITH ITS OWN PILL.",
         ],
     );
 }

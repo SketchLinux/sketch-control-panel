@@ -60,6 +60,17 @@ impl PermissionError {
     }
 }
 
+/// Execution environment for a computer-use session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionTargetMode {
+    /// Controls the primary host `niri` desktop.
+    #[default]
+    Host,
+    /// Controls a temporary nested `niri` workspace.
+    Nested,
+}
+
 /// Granular per-session capability switches and optional window pin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionCapabilities {
@@ -71,6 +82,13 @@ pub struct SessionCapabilities {
     pub allow_input: bool,
     /// Allows streaming the desktop to a `v4l2loopback` virtual camera.
     pub allow_virtual_camera: bool,
+    /// Allows capturing operator speech from PipeWire via `listen` and `converse`.
+    #[serde(default)]
+    pub allow_microphone: bool,
+    /// Marks that the calling harness already runs a native bidirectional Live Voice session
+    /// (such as Antigravity Gemini Live), keeping spoken audio inside the harness.
+    #[serde(default)]
+    pub live_mode: bool,
     /// Optional `niri` window ID restricting input, AT-SPI, and window actions to one window.
     pub pinned_window_id: Option<u64>,
 }
@@ -82,6 +100,8 @@ impl Default for SessionCapabilities {
             allow_atspi: true,
             allow_input: true,
             allow_virtual_camera: false,
+            allow_microphone: false,
+            live_mode: false,
             pinned_window_id: None,
         }
     }
@@ -94,6 +114,8 @@ pub struct CapabilityPatch {
     pub allow_atspi: Option<bool>,
     pub allow_input: Option<bool>,
     pub allow_virtual_camera: Option<bool>,
+    pub allow_microphone: Option<bool>,
+    pub live_mode: Option<bool>,
     #[serde(default)]
     pub update_pinned_window: bool,
     pub pinned_window_id: Option<u64>,
@@ -112,6 +134,12 @@ impl SessionCapabilities {
         }
         if let Some(v) = patch.allow_virtual_camera {
             self.allow_virtual_camera = v;
+        }
+        if let Some(v) = patch.allow_microphone {
+            self.allow_microphone = v;
+        }
+        if let Some(v) = patch.live_mode {
+            self.live_mode = v;
         }
         if patch.update_pinned_window {
             self.pinned_window_id = patch.pinned_window_id;
@@ -271,6 +299,14 @@ impl LeaseState {
         }
         Ok(caps)
     }
+
+    pub fn check_microphone(&self, now_ms: i64) -> Result<&SessionCapabilities, PermissionError> {
+        let caps = self.active_caps(now_ms)?;
+        if !caps.allow_microphone {
+            return Err(PermissionError::capability("microphone"));
+        }
+        Ok(caps)
+    }
 }
 
 /// Mutable controller around [`LeaseState`].
@@ -383,6 +419,7 @@ mod tests {
         assert!(ctrl.state().check_atspi_read(1_000).is_err());
         assert!(ctrl.state().check_input(1_000).is_err());
         assert!(ctrl.state().check_virtual_cam(1_000).is_err());
+        assert!(ctrl.state().check_microphone(1_000).is_err());
     }
 
     #[test]
@@ -396,6 +433,8 @@ mod tests {
                 allow_atspi: true,
                 allow_input: false,
                 allow_virtual_camera: false,
+                allow_microphone: false,
+                live_mode: false,
                 pinned_window_id: Some(42),
             },
             Some("inspect UI".into()),

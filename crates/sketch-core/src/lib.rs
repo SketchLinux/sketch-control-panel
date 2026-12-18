@@ -9,12 +9,14 @@ pub mod lease;
 pub mod theme;
 pub mod types;
 
-pub use approval::{ApprovalDecision, ApprovalManager, ApprovalRequest};
+pub use approval::{
+    ApprovalDecision, ApprovalManager, ApprovalRequest, ClaimedApproval, EnqueueApproval,
+};
 pub use audit::{AuditEntry, AuditLog, AuditOutcome};
 pub use ipc::{IpcClient, IpcRequest, IpcResponse};
 pub use lease::{
     CapabilityPatch, LeaseController, LeaseState, PermissionError, PermissionErrorCode,
-    SessionCapabilities,
+    SessionCapabilities, SessionTargetMode,
 };
 pub use theme::M3Theme;
 pub use types::*;

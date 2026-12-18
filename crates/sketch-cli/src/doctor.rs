@@ -195,8 +195,96 @@ pub async fn run_doctor(socket_path: &Path) -> DoctorReport {
         });
     }
 
+    // 8. Microphone capture and speech-to-text backends
+    checks.push(probe_stt_microphone().await);
+
+    // 9. Nested niri workspace runtime prerequisites
+    checks.push(probe_nested_niri().await);
+
     let healthy = checks.iter().all(|c| c.status != CheckLevel::Fail);
     DoctorReport { healthy, checks }
+}
+
+async fn probe_stt_microphone() -> DoctorItem {
+    let pw_rec = sketch_voice::resolve_binary("SKETCH_PW_RECORD_BIN", "pw-record").ok();
+    if pw_rec.is_none() {
+        return DoctorItem {
+            check: "stt-microphone".into(),
+            status: CheckLevel::Warn,
+            detail: "pw-record not found on PATH (PipeWire microphone capture unavailable)".into(),
+        };
+    }
+
+    let mut backends = Vec::new();
+    if let Ok(py) = sketch_voice::stt::resolve_stt_python() {
+        if python_has_module(&py, "onnx_asr").await {
+            backends.push("onnx-asr (Parakeet TDT v3)");
+        }
+        if python_has_module(&py, "faster_whisper").await {
+            backends.push("faster-whisper");
+        }
+    }
+    if sketch_voice::resolve_binary("SKETCH_WHISPER_BIN", "whisper-cli").is_ok()
+        || sketch_voice::resolve_binary("SKETCH_WHISPER_BIN", "whisper-cpp").is_ok()
+    {
+        backends.push("whisper.cpp");
+    }
+    // The one remote backend. It is used only when the operator selects it.
+    if std::env::var_os("SKETCH_STT_URL").is_some_and(|v| !v.is_empty()) {
+        backends.push("remote server in SKETCH_STT_URL (only with stt_backend open_ai_compat)");
+    }
+
+    if backends.is_empty() {
+        DoctorItem {
+            check: "stt-microphone".into(),
+            status: CheckLevel::Warn,
+            detail: "pw-record ready, but no STT backend detected (install onnx-asr or whisper-cli; Antigravity Gemini Live still works)".into(),
+        }
+    } else {
+        DoctorItem {
+            check: "stt-microphone".into(),
+            status: CheckLevel::Ok,
+            detail: format!("pw-record + {}", backends.join(", ")),
+        }
+    }
+}
+
+async fn python_has_module(python: &Path, module: &str) -> bool {
+    let probe = tokio::process::Command::new(python)
+        .args(["-c", &format!("import {module}")])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), probe).await,
+        Ok(Ok(st)) if st.success()
+    )
+}
+
+/// Looks for the tools in the session environment, as the daemon does when it
+/// starts a workspace.
+async fn probe_nested_niri() -> DoctorItem {
+    match sketch_daemon::nested::launch_tools().await {
+        Ok(tools) => DoctorItem {
+            check: "nested-niri".into(),
+            status: CheckLevel::Ok,
+            detail: format!(
+                "niri ({}) + dbus-daemon ({}){}",
+                tools.niri.display(),
+                tools.dbus_daemon.display(),
+                match tools.xwayland_satellite {
+                    Some(sat) => format!(" + xwayland-satellite ({})", sat.display()),
+                    None => "; no xwayland-satellite, so no X11 programs".into(),
+                }
+            ),
+        },
+        Err(err) => DoctorItem {
+            check: "nested-niri".into(),
+            status: CheckLevel::Warn,
+            detail: format!("nested workspaces unavailable: {err}"),
+        },
+    }
 }
 
 pub fn render_doctor(report: &DoctorReport, color: bool) -> String {

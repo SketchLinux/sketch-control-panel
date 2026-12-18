@@ -24,6 +24,7 @@
           inherit (built) sketch-control-panel;
           sketchctl = built.sketch-control-panel;
           default = built.sketch-control-panel;
+          stt-model = built.sketch-control-panel.sttModel;
         }
       );
 
@@ -139,8 +140,13 @@
               rust-analyzer
               pkg-config
               python3Packages.edge-tts
+              (python3.withPackages (ps: [
+                ps.onnx-asr
+                ps.huggingface-hub
+              ]))
               ffmpeg-headless
               pipewire
+              dbus
               wayland-utils
               libxkbcommon
             ];

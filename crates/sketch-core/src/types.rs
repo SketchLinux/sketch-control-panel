@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::approval::ApprovalRequest;
 use crate::audit::AuditEntry;
-use crate::lease::{LeaseState, SessionCapabilities};
+use crate::lease::{LeaseState, SessionCapabilities, SessionTargetMode};
 use crate::theme::M3Theme;
 
 /// Axis-aligned rectangle in logical output coordinates.
@@ -78,7 +78,47 @@ impl Rect {
     }
 }
 
-/// Neural TTS configuration.
+fn default_true() -> bool {
+    true
+}
+
+/// Coding-agent harness connected to `sketchctl mcp`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientHarness {
+    #[default]
+    Generic,
+    Claude,
+    Codex,
+    Pi,
+    Antigravity,
+}
+
+impl ClientHarness {
+    /// Returns `true` when the harness natively supports a built-in bidirectional Live Voice mode.
+    pub fn supports_native_live_voice(self) -> bool {
+        matches!(self, Self::Antigravity)
+    }
+}
+
+/// Speech-to-text engine selection for operator microphone conversation (`listen` / `converse`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SttBackendKind {
+    /// Local recognizers only: `onnx-asr` (`nemo-parakeet-tdt-0.6b-v3`), then local
+    /// Whisper (`whisper-cli` or `faster-whisper`). Audio does not leave the machine.
+    #[default]
+    Auto,
+    /// Local ONNX recognizer via `onnx-asr` (defaults to NVIDIA `nemo-parakeet-tdt-0.6b-v3` int8).
+    OnnxAsr,
+    /// Local Whisper recognizer (`whisper-cli`, or `faster-whisper` with `large-v3-turbo`).
+    WhisperLocal,
+    /// Remote OpenAI-compatible `/v1/audio/transcriptions` server at `SKETCH_STT_URL`
+    /// (key in `SKETCH_STT_API_KEY`). Audio is sent to that server.
+    OpenAiCompat,
+}
+
+/// Neural TTS and SoTA STT configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct VoiceConfig {
     pub voice: String,
@@ -89,6 +129,15 @@ pub struct VoiceConfig {
     pub volume: f32,
     pub muted: bool,
     pub announce_requests: bool,
+    #[serde(default)]
+    pub stt_backend: SttBackendKind,
+    /// Optional model for the selected STT backend. With `auto` it applies to
+    /// `onnx-asr` only; the Whisper fallback keeps its default model.
+    #[serde(default)]
+    pub stt_model: Option<String>,
+    /// Suppress local TTS playback when a harness native Live Voice session is active.
+    #[serde(default = "default_true")]
+    pub suppress_tts_in_live_mode: bool,
 }
 
 impl Default for VoiceConfig {
@@ -102,6 +151,9 @@ impl Default for VoiceConfig {
             volume: 1.0,
             muted: false,
             announce_requests: true,
+            stt_backend: SttBackendKind::Auto,
+            stt_model: None,
+            suppress_tts_in_live_mode: true,
         }
     }
 }
@@ -115,6 +167,10 @@ pub struct VoiceConfigPatch {
     pub volume: Option<f32>,
     pub muted: Option<bool>,
     pub announce_requests: Option<bool>,
+    pub stt_backend: Option<SttBackendKind>,
+    pub stt_model: Option<String>,
+    pub suppress_tts_in_live_mode: Option<bool>,
+    pub live_mode: Option<bool>,
 }
 
 /// Spoken utterance record in the voice history ring buffer.
@@ -125,14 +181,100 @@ pub struct SpokenEntry {
     pub suppressed_by_mute: bool,
 }
 
-/// Current state of the neural voice queue.
+/// Current state of the neural voice and microphone pipeline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct VoiceStatus {
     pub muted: bool,
     pub speaking: bool,
+    #[serde(default)]
+    pub listening: bool,
+    /// True when the session is operating inside a harness native Live Voice call
+    /// (such as Antigravity Gemini Live), keeping voice I/O in the harness.
+    #[serde(default)]
+    pub live_mode: bool,
     pub queue_depth: usize,
     pub config: VoiceConfig,
     pub recent_utterances: Vec<SpokenEntry>,
+}
+
+/// Parameters for capturing and transcribing one spoken utterance from PipeWire.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListenRequest {
+    /// Maximum seconds to wait for speech onset before returning `timed_out = true` (default 12, clamped 2..=60).
+    pub timeout_secs: Option<u32>,
+    /// Maximum total utterance length in seconds (default 45, clamped 5..=180).
+    pub max_duration_secs: Option<u32>,
+    /// Trailing silence duration in milliseconds that finishes recording (default 1000, clamped 300..=4000).
+    pub silence_ms: Option<u32>,
+    /// Optional ISO-639-1 / BCP-47 language code hint (such as `"en"`).
+    pub language: Option<String>,
+}
+
+/// Parameters for speaking an optional prompt and then listening for the operator's spoken reply.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConverseRequest {
+    /// Optional utterance spoken aloud via neural TTS before opening the microphone.
+    pub speak: Option<String>,
+    /// Interrupt queued TTS utterances before speaking `speak`.
+    #[serde(default)]
+    pub interrupt: bool,
+    #[serde(flatten)]
+    pub listen: ListenRequest,
+}
+
+/// Transcribed speech returned by `listen` and `converse`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListenResponse {
+    pub transcript: String,
+    pub timed_out: bool,
+    pub audio_ms: u32,
+    pub backend: String,
+}
+
+/// Browser profile isolation strategy inside a nested `niri` workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BrowserProfileMode {
+    /// Fresh profile directory under `$XDG_CACHE_HOME/sketch-control-panel/nested/<id>`
+    /// (deleted on stop).
+    #[default]
+    Ephemeral,
+    /// Persistent profile stored under `$XDG_DATA_HOME/sketch-control-panel/profiles/<name>`.
+    /// One running workspace can use a named profile at a time.
+    Named { name: String },
+}
+
+/// Configuration for launching a nested `niri` workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NestedWorkspaceSpec {
+    /// Optional human-readable label (for example `"ui-check"` or `"agent-2"`).
+    pub label: Option<String>,
+    /// Optional initial logical window size `[width, height]` (defaults to `[1280, 800]`).
+    pub size: Option<[u32; 2]>,
+    /// Forward host PipeWire / PulseAudio sockets into the nested runtime dir (defaults to `true`).
+    pub enable_audio: Option<bool>,
+    /// Browser profile isolation mode (defaults to `ephemeral`).
+    #[serde(default)]
+    pub browser_profile: BrowserProfileMode,
+}
+
+/// Connection metadata and live status of a nested `niri` workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NestedWorkspaceInfo {
+    pub session_id: String,
+    pub label: Option<String>,
+    pub compositor_pid: u32,
+    pub daemon_socket: String,
+    pub xdg_runtime_dir: String,
+    pub wayland_display: String,
+    pub niri_socket: String,
+    pub dbus_address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x11_display: Option<String>,
+    pub audio_enabled: bool,
+    pub browser_profile_dir: String,
+    pub lease_status: String,
+    pub remaining_seconds: Option<u64>,
 }
 
 /// Logical and physical geometry of a Wayland/`niri` output.
@@ -486,18 +628,28 @@ pub struct AtspiActionResponse {
 /// Status response returned by `computer_use_status`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ComputerUseStatus {
+    #[serde(default)]
+    pub target: SessionTargetMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     pub lease: LeaseState,
     pub remaining_seconds: Option<u64>,
     pub pending_approvals: Vec<ApprovalRequest>,
     pub virtual_camera: VirtualCameraStatus,
     pub outputs: Vec<OutputInfo>,
     pub focused_output: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested_workspaces: Vec<NestedWorkspaceInfo>,
 }
 
 /// Full daemon snapshot pushed to the control panel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DaemonSnapshot {
     pub pid: u32,
+    #[serde(default)]
+    pub target: SessionTargetMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     pub lease: LeaseState,
     pub remaining_seconds: Option<u64>,
     pub pending_approvals: Vec<ApprovalRequest>,
@@ -509,6 +661,8 @@ pub struct DaemonSnapshot {
     pub audit_log: Vec<AuditEntry>,
     pub theme: M3Theme,
     pub niri_window_rule_kdl: String,
+    #[serde(default)]
+    pub nested_workspaces: Vec<NestedWorkspaceInfo>,
 }
 
 /// Operator resolution payload for a pending approval prompt.
@@ -517,6 +671,8 @@ pub struct ResolveApprovalParams {
     #[schemars(with = "Option<String>")]
     pub id: Option<Uuid>,
     pub approved: bool,
+    /// Target scope chosen by the operator (`Host` or `Nested`); defaults to the request's `preferred_target`.
+    pub target: Option<SessionTargetMode>,
     pub duration_secs: Option<u64>,
     pub capabilities: Option<SessionCapabilities>,
     pub note: Option<String>,

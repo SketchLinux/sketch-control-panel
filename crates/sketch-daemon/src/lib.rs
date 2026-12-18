@@ -1,6 +1,8 @@
 //! Core permission, IPC, voice, and Wayland coordinator shared by the control panel
 //! and pure-Rust `sketchctl headless` modes.
 
+pub mod nested;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -12,15 +14,18 @@ use sketch_core::approval::DEFAULT_APPROVAL_TIMEOUT_SECS;
 use sketch_core::ipc::{read_request, write_response};
 use sketch_core::{
     ApprovalDecision, ApprovalManager, AuditLog, AuditOutcome, CapabilityPatch, ComputerUseStatus,
-    DaemonSnapshot, IpcRequest, IpcResponse, LeaseController, LeaseState, M3Theme, PermissionError,
-    PermissionErrorCode, ResolveApprovalParams, SessionCapabilities, VirtualCameraAction,
-    VirtualCameraRequest, VoiceConfigPatch, now_ms,
+    DaemonSnapshot, EnqueueApproval, IpcRequest, IpcResponse, LeaseController, LeaseState, M3Theme,
+    NestedWorkspaceSpec, PermissionError, PermissionErrorCode, ResolveApprovalParams,
+    SessionCapabilities, SessionTargetMode, VirtualCameraAction, VirtualCameraRequest,
+    VoiceConfigPatch, now_ms,
 };
 use sketch_voice::VoiceEngine;
 use sketch_wayland::DesktopBackend;
 use tokio::io::BufReader;
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
+
+pub use nested::{NestedEvent, NestedWorkspaceSupervisor};
 
 pub const RECOMMENDED_NIRI_KDL: &str = r#"layer-rule {
     match namespace="^sketch-control-panel-overlay$"
@@ -39,12 +44,15 @@ pub enum UiSignal {
     ApprovalArrived,
 }
 
-/// Central daemon coordinating session permissions, voice, Wayland, and IPC.
+/// Central daemon coordinating session permissions, voice, Wayland, nested workspaces, and IPC.
 pub struct DaemonCore {
     pid: u32,
+    target: SessionTargetMode,
+    workspace_id: Option<String>,
     state: Mutex<MutableState>,
     voice: VoiceEngine,
     desktop: DesktopBackend,
+    nested: NestedWorkspaceSupervisor,
     theme: M3Theme,
     snapshot_tx: watch::Sender<DaemonSnapshot>,
     snapshot_rx: watch::Receiver<DaemonSnapshot>,
@@ -53,14 +61,33 @@ pub struct DaemonCore {
 
 impl DaemonCore {
     pub fn new(ui_tx: Option<mpsc::UnboundedSender<UiSignal>>) -> Arc<Self> {
+        let env_ws = std::env::var("SKETCH_NESTED_WORKSPACE_ID")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        Self::new_for_workspace(ui_tx, env_ws)
+    }
+
+    pub fn new_for_workspace(
+        ui_tx: Option<mpsc::UnboundedSender<UiSignal>>,
+        workspace_id: Option<String>,
+    ) -> Arc<Self> {
         let pid = std::process::id();
+        let target = if workspace_id.is_some() {
+            SessionTargetMode::Nested
+        } else {
+            SessionTargetMode::Host
+        };
         let voice = VoiceEngine::default();
         let desktop = DesktopBackend::new(pid as i32);
+        let nested = NestedWorkspaceSupervisor::new();
         let theme = M3Theme::load_from_host();
 
         let initial_voice = sketch_core::VoiceStatus {
             muted: false,
             speaking: false,
+            listening: false,
+            live_mode: false,
             queue_depth: 0,
             config: sketch_core::VoiceConfig::default(),
             recent_utterances: Vec::new(),
@@ -78,6 +105,8 @@ impl DaemonCore {
         };
         let initial_snap = DaemonSnapshot {
             pid,
+            target,
+            workspace_id: workspace_id.clone(),
             lease: LeaseState::Stopped,
             remaining_seconds: Some(0),
             pending_approvals: Vec::new(),
@@ -89,11 +118,14 @@ impl DaemonCore {
             audit_log: Vec::new(),
             theme: theme.clone(),
             niri_window_rule_kdl: RECOMMENDED_NIRI_KDL.into(),
+            nested_workspaces: Vec::new(),
         };
 
         let (snapshot_tx, snapshot_rx) = watch::channel(initial_snap);
         let core = Arc::new(Self {
             pid,
+            target,
+            workspace_id,
             state: Mutex::new(MutableState {
                 lease: LeaseController::new(),
                 approvals: ApprovalManager::new(),
@@ -101,6 +133,7 @@ impl DaemonCore {
             }),
             voice,
             desktop,
+            nested,
             theme,
             snapshot_tx,
             snapshot_rx,
@@ -147,31 +180,91 @@ impl DaemonCore {
         &self.desktop
     }
 
+    pub fn target(&self) -> SessionTargetMode {
+        self.target
+    }
+
+    pub fn workspace_id(&self) -> Option<&str> {
+        self.workspace_id.as_deref()
+    }
+
+    /// Closes the nested workspaces that an earlier daemon left behind when it
+    /// did not stop cleanly. Call once at the start of a host daemon.
+    pub async fn close_orphaned_workspaces(&self) {
+        if self.target == SessionTargetMode::Host {
+            self.nested.reap_orphans().await;
+        }
+    }
+
     pub async fn shutdown(&self) {
         self.desktop.set_overlay_visible(false);
-        self.voice.stop_speaking().await;
+        self.nested.shutdown_all().await;
+        self.voice.shutdown().await;
         self.desktop.reset_input_devices().await;
         self.desktop.vcam().stop().await;
     }
 
-    async fn on_second_tick(&self) {
-        let now = now_ms();
-        let mut expired_lease = false;
-        let mut had_activity = false;
-
-        {
+    /// Advances the lease clock. The caller that sees the lease expire releases
+    /// what the session held, so the result does not depend on which of the
+    /// callers (the timer, a status request, a tool call) comes first.
+    async fn tick_lease(&self) -> bool {
+        let expired = {
             let mut g = self.state.lock().await;
-            if g.lease.tick(now) {
-                expired_lease = true;
+            let expired = g.lease.tick(now_ms());
+            if expired {
                 g.audit.record(
                     "session",
                     "Session lease expired automatically",
                     AuditOutcome::Allowed,
                 );
             }
-            let expired_reqs = g.approvals.expire(now);
-            for req in expired_reqs {
-                had_activity = true;
+            expired
+        };
+        if expired {
+            self.release_session_resources().await;
+        }
+        expired
+    }
+
+    /// Locks the state with the lease clock advanced.
+    async fn current_state(&self) -> MutexGuard<'_, MutableState> {
+        self.tick_lease().await;
+        self.state.lock().await
+    }
+
+    /// Stops everything that only a running session can use.
+    async fn release_session_resources(&self) {
+        self.voice.cancel_listen().await;
+        self.voice.set_live_mode(false).await;
+        self.desktop.reset_input_devices().await;
+        self.desktop.vcam().stop().await;
+    }
+
+    async fn on_second_tick(&self) {
+        let nested_events = if self.target == SessionTargetMode::Host {
+            self.nested.supervise().await
+        } else {
+            Vec::new()
+        };
+        let mut changed = self.tick_lease().await;
+
+        {
+            let mut g = self.state.lock().await;
+            for event in nested_events {
+                changed = true;
+                let summary = match event {
+                    NestedEvent::WindowClosed(id) => {
+                        format!("Nested workspace `{id}` window closed")
+                    }
+                    NestedEvent::IdleClosed(id) => format!(
+                        "Nested workspace `{id}` closed: no lease for {} minutes",
+                        nested::IDLE_GRACE.as_secs() / 60
+                    ),
+                };
+                g.audit
+                    .record("nested_workspace", summary, AuditOutcome::Allowed);
+            }
+            for req in g.approvals.expire(now_ms()) {
                 g.audit.record(
                     "request_computer_use",
                     format!("Approval timed out: {}", req.reason),
@@ -179,16 +272,11 @@ impl DaemonCore {
                 );
             }
             if !matches!(g.lease.state(), LeaseState::Stopped) || !g.approvals.is_empty() {
-                had_activity = true;
+                changed = true;
             }
         }
 
-        if expired_lease {
-            self.desktop.reset_input_devices().await;
-            self.desktop.vcam().stop().await;
-        }
-
-        if expired_lease || had_activity {
+        if changed {
             let _ = self.publish_snapshot().await;
         }
     }
@@ -196,22 +284,38 @@ impl DaemonCore {
     pub async fn publish_snapshot(&self) -> DaemonSnapshot {
         let now = now_ms();
         let (lease, remaining_seconds, pending_approvals, audit_log) = {
-            let mut g = self.state.lock().await;
-            g.lease.tick(now);
+            let g = self.current_state().await;
             let lease = g.lease.state().clone();
             let rem = lease.remaining_seconds(now);
             (lease, rem, g.approvals.list(), g.audit.entries())
         };
 
-        let overlay_active = !matches!(lease, LeaseState::Stopped) || !pending_approvals.is_empty();
+        let overlay_active = self.target == SessionTargetMode::Nested
+            || !matches!(lease, LeaseState::Stopped)
+            || !pending_approvals.is_empty();
         self.desktop.set_overlay_visible(overlay_active);
 
         let voice = self.voice.status().await;
         let virtual_camera = self.desktop.vcam().status().await;
+        let nested_workspaces = if self.target == SessionTargetMode::Host {
+            self.nested.list().await
+        } else {
+            Vec::new()
+        };
+        // A host session does not reach into a nested workspace: that workspace
+        // has its own lease, and its pill is drawn inside its window.
+        self.desktop.set_guarded_pids(
+            nested_workspaces
+                .iter()
+                .filter_map(|ws| i32::try_from(ws.compositor_pid).ok())
+                .collect(),
+        );
         let (outputs, windows, focused_output) = self.desktop.list_outputs_and_windows().await;
 
         let snap = DaemonSnapshot {
             pid: self.pid,
+            target: self.target,
+            workspace_id: self.workspace_id.clone(),
             lease,
             remaining_seconds,
             pending_approvals,
@@ -223,6 +327,7 @@ impl DaemonCore {
             audit_log,
             theme: self.theme.clone(),
             niri_window_rule_kdl: RECOMMENDED_NIRI_KDL.into(),
+            nested_workspaces,
         };
         let _ = self.snapshot_tx.send(snap.clone());
         snap
@@ -250,7 +355,12 @@ impl DaemonCore {
         capabilities: SessionCapabilities,
         reason: Option<String>,
     ) -> DaemonSnapshot {
+        let mut capabilities = capabilities;
+        // The harness can announce its voice call with `set_live_mode` before it
+        // has a session; a new session does not switch that off.
+        capabilities.live_mode |= self.voice.status().await.live_mode;
         let want_vcam = capabilities.allow_virtual_camera;
+        let want_live = capabilities.live_mode;
         {
             let mut g = self.state.lock().await;
             g.lease
@@ -264,6 +374,9 @@ impl DaemonCore {
                 AuditOutcome::Allowed,
             );
         }
+        if want_live {
+            self.voice.set_live_mode(true).await;
+        }
         self.desktop.vcam().set_paused_slate(false).await;
         if want_vcam {
             let (_, _, focused) = self.desktop.list_outputs_and_windows().await;
@@ -272,9 +385,51 @@ impl DaemonCore {
         self.publish_snapshot().await
     }
 
+    pub async fn start_nested_workspace_from_ui(
+        &self,
+        duration_secs: Option<u64>,
+        capabilities: SessionCapabilities,
+        reason: Option<String>,
+        spec: NestedWorkspaceSpec,
+    ) -> Result<sketch_core::NestedWorkspaceInfo, String> {
+        match self
+            .nested
+            .start_workspace(duration_secs, capabilities, reason, spec)
+            .await
+        {
+            Ok(info) => {
+                self.record_audit(
+                    "nested_workspace",
+                    format!("Started nested workspace `{}`", info.session_id),
+                    AuditOutcome::Allowed,
+                )
+                .await;
+                Ok(info)
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                self.record_audit("nested_workspace", &msg, AuditOutcome::Error)
+                    .await;
+                Err(msg)
+            }
+        }
+    }
+
+    pub async fn stop_nested_workspace_from_ui(&self, session_id: String) -> DaemonSnapshot {
+        if self.nested.stop_workspace(&session_id).await {
+            self.record_audit(
+                "nested_workspace",
+                format!("Stopped nested workspace `{session_id}`"),
+                AuditOutcome::Allowed,
+            )
+            .await;
+        }
+        self.publish_snapshot().await
+    }
+
     pub async fn pause_session(&self) -> DaemonSnapshot {
         let transitioned = {
-            let mut g = self.state.lock().await;
+            let mut g = self.current_state().await;
             let ok = g.lease.pause(now_ms());
             if ok {
                 g.audit.record(
@@ -286,6 +441,7 @@ impl DaemonCore {
             ok
         };
         if transitioned {
+            self.voice.cancel_listen().await;
             self.desktop.reset_input_devices().await;
             self.desktop.vcam().set_paused_slate(true).await;
         }
@@ -322,13 +478,12 @@ impl DaemonCore {
                 );
             }
         }
-        self.desktop.reset_input_devices().await;
-        self.desktop.vcam().stop().await;
+        self.release_session_resources().await;
         self.publish_snapshot().await
     }
 
     pub async fn update_capabilities(&self, patch: CapabilityPatch) -> DaemonSnapshot {
-        let (is_paused, allow_input, allow_vcam) = {
+        let (is_paused, allow_input, allow_vcam, allow_mic, live_mode) = {
             let mut g = self.state.lock().await;
             g.lease.update_capabilities(&patch);
             let st = g.lease.state();
@@ -337,18 +492,32 @@ impl DaemonCore {
             g.audit.record(
                 "capabilities",
                 format!(
-                    "Updated capabilities (capture={}, atspi={}, input={}, vcam={}, pin={:?})",
+                    "Updated capabilities (capture={}, atspi={}, input={}, vcam={}, mic={}, live={}, pin={:?})",
                     caps.allow_capture,
                     caps.allow_atspi,
                     caps.allow_input,
                     caps.allow_virtual_camera,
+                    caps.allow_microphone,
+                    caps.live_mode,
                     caps.pinned_window_id
                 ),
                 AuditOutcome::Allowed,
             );
-            (is_paused, caps.allow_input, caps.allow_virtual_camera)
+            (
+                is_paused,
+                caps.allow_input,
+                caps.allow_virtual_camera,
+                caps.allow_microphone,
+                caps.live_mode,
+            )
         };
 
+        if !allow_mic {
+            self.voice.cancel_listen().await;
+        }
+        if patch.live_mode.is_some() {
+            self.voice.set_live_mode(live_mode).await;
+        }
         if !allow_input {
             self.desktop.reset_input_devices().await;
         }
@@ -368,56 +537,114 @@ impl DaemonCore {
     }
 
     pub async fn resolve_approval(&self, params: ResolveApprovalParams) -> DaemonSnapshot {
-        let resolved = {
-            let mut g = self.state.lock().await;
-            let fallback_req = params
-                .id
-                .and_then(|id| g.approvals.list().into_iter().find(|r| r.id == id))
-                .or_else(|| g.approvals.list().into_iter().next());
+        // The request leaves the queue here. An `id` that is not pending any more
+        // (it expired, or another control resolved it) resolves nothing: the
+        // operator decided about that request and not about a different one.
+        let Some(claimed) = self.state.lock().await.approvals.claim(params.id) else {
+            return self.publish_snapshot().await;
+        };
+        let req = claimed.request.clone();
 
-            let decision = if params.approved {
-                let dur = params
-                    .duration_secs
-                    .or_else(|| fallback_req.as_ref().and_then(|r| r.duration_secs));
-                let caps = params
-                    .capabilities
-                    .clone()
-                    .or_else(|| fallback_req.as_ref().map(|r| r.capabilities.clone()))
-                    .unwrap_or_default();
-                ApprovalDecision::Approved {
-                    duration_secs: dur,
-                    capabilities: caps,
-                }
-            } else {
-                ApprovalDecision::Denied {
-                    note: params.note.clone(),
-                }
-            };
-            g.approvals
-                .resolve(params.id, decision.clone())
-                .map(|req| (req, decision))
+        if !params.approved {
+            claimed.respond(ApprovalDecision::Denied { note: params.note });
+            self.record_audit(
+                "request_computer_use",
+                format!("Operator denied request: {}", req.reason),
+                AuditOutcome::Denied,
+            )
+            .await;
+            return self.publish_snapshot().await;
+        }
+
+        let dur = params.duration_secs.or(req.duration_secs);
+        let caps = params.capabilities.unwrap_or(req.capabilities);
+        let chosen_target = if self.target == SessionTargetMode::Nested {
+            SessionTargetMode::Nested
+        } else {
+            params.target.unwrap_or(req.preferred_target)
         };
 
-        if let Some((req, decision)) = resolved {
-            match decision {
-                ApprovalDecision::Approved {
-                    duration_secs,
-                    capabilities,
-                } => {
-                    return self
-                        .start_session(duration_secs, capabilities, Some(req.reason))
+        if chosen_target == SessionTargetMode::Nested && self.target == SessionTargetMode::Host {
+            // The launch takes some seconds. The controls already show no request,
+            // so a second click cannot start a second workspace.
+            let _ = self.publish_snapshot().await;
+
+            let renewed = match &req.renew_session {
+                Some(id) => self
+                    .nested
+                    .renew_workspace(id, dur, caps.clone(), Some(req.reason.clone()))
+                    .await
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+            let is_new = renewed.is_none();
+            let workspace = match renewed {
+                Some(info) => Ok(info),
+                None => {
+                    self.nested
+                        .start_workspace(
+                            dur,
+                            caps.clone(),
+                            Some(req.reason.clone()),
+                            req.nested_spec,
+                        )
+                        .await
+                }
+            };
+            match workspace {
+                Ok(ws_info) => {
+                    let session_id = ws_info.session_id.clone();
+                    let delivered = claimed.respond(ApprovalDecision::Approved {
+                        target: SessionTargetMode::Nested,
+                        duration_secs: dur,
+                        capabilities: caps,
+                        nested_workspace: Some(Box::new(ws_info)),
+                    });
+                    if delivered {
+                        self.record_audit(
+                            "request_computer_use",
+                            format!(
+                                "Approved in nested workspace `{session_id}`{}: {}",
+                                if is_new { "" } else { " (lease renewed)" },
+                                req.reason
+                            ),
+                            AuditOutcome::Allowed,
+                        )
+                        .await;
+                    } else {
+                        // Nobody received the workspace, so nobody would use or close it.
+                        if is_new {
+                            self.nested.stop_workspace(&session_id).await;
+                        }
+                        self.record_audit(
+                            "request_computer_use",
+                            format!("Requester left before `{session_id}` was ready"),
+                            AuditOutcome::Error,
+                        )
+                        .await;
+                    }
+                }
+                Err(err) => {
+                    let err_text = format!("failed to launch nested niri workspace: {err:#}");
+                    claimed.respond(ApprovalDecision::Denied {
+                        note: Some(err_text.clone()),
+                    });
+                    self.record_audit("request_computer_use", err_text, AuditOutcome::Error)
                         .await;
                 }
-                ApprovalDecision::Denied { .. } => {
-                    self.record_audit(
-                        "request_computer_use",
-                        format!("Operator denied request: {}", req.reason),
-                        AuditOutcome::Denied,
-                    )
-                    .await;
-                }
-                ApprovalDecision::TimedOut => {}
             }
+            return self.publish_snapshot().await;
+        }
+
+        let delivered = claimed.respond(ApprovalDecision::Approved {
+            target: self.target,
+            duration_secs: dur,
+            capabilities: caps.clone(),
+            nested_workspace: None,
+        });
+        if delivered {
+            return self.start_session(dur, caps, Some(req.reason)).await;
         }
         self.publish_snapshot().await
     }
@@ -431,12 +658,15 @@ impl DaemonCore {
             IpcRequest::ComputerUseStatus => {
                 let snap = self.publish_snapshot().await;
                 IpcResponse::ok(&ComputerUseStatus {
+                    target: snap.target,
+                    workspace_id: snap.workspace_id,
                     lease: snap.lease,
                     remaining_seconds: snap.remaining_seconds,
                     pending_approvals: snap.pending_approvals,
                     virtual_camera: snap.virtual_camera,
                     outputs: snap.outputs,
                     focused_output: snap.focused_output,
+                    nested_workspaces: snap.nested_workspaces,
                 })
             }
             IpcRequest::OpenDashboard => {
@@ -464,27 +694,116 @@ impl DaemonCore {
                 }
             }
             IpcRequest::StopSpeaking => IpcResponse::ok(&self.voice.stop_speaking().await),
+            IpcRequest::Listen(listen_req) => {
+                // Taken before the check: a stop after the check cancels this turn.
+                let ticket = self.voice.listen_ticket();
+                let check = {
+                    let g = self.current_state().await;
+                    g.lease.state().check_microphone(now_ms()).cloned()
+                };
+                if let Err(perm) = check {
+                    self.record_audit("listen", &perm.message, Self::outcome_for_perm(&perm))
+                        .await;
+                    return IpcResponse::err_perm(perm);
+                }
+                match self.voice.listen(&listen_req, ticket).await {
+                    Ok(resp) => {
+                        let summary = if resp.timed_out {
+                            "Microphone listen timed out without speech".to_owned()
+                        } else {
+                            format!(
+                                "Transcribed utterance ({}ms via {})",
+                                resp.audio_ms, resp.backend
+                            )
+                        };
+                        self.record_audit("listen", summary, AuditOutcome::Allowed)
+                            .await;
+                        IpcResponse::ok(&resp)
+                    }
+                    Err(err) => {
+                        self.record_audit("listen", format!("{err}"), AuditOutcome::Error)
+                            .await;
+                        IpcResponse::err_msg(format!("{err:#}"))
+                    }
+                }
+            }
+            IpcRequest::Converse(conv_req) => {
+                let ticket = self.voice.listen_ticket();
+                let check = {
+                    let g = self.current_state().await;
+                    g.lease.state().check_microphone(now_ms()).cloned()
+                };
+                if let Err(perm) = check {
+                    self.record_audit("converse", &perm.message, Self::outcome_for_perm(&perm))
+                        .await;
+                    return IpcResponse::err_perm(perm);
+                }
+                match self.voice.converse(&conv_req, ticket).await {
+                    Ok(resp) => {
+                        let summary = if resp.timed_out {
+                            "Converse turn timed out awaiting speech".to_owned()
+                        } else {
+                            format!("Converse turn ({}ms via {})", resp.audio_ms, resp.backend)
+                        };
+                        self.record_audit("converse", summary, AuditOutcome::Allowed)
+                            .await;
+                        IpcResponse::ok(&resp)
+                    }
+                    Err(err) => {
+                        self.record_audit("converse", format!("{err}"), AuditOutcome::Error)
+                            .await;
+                        IpcResponse::err_msg(format!("{err:#}"))
+                    }
+                }
+            }
+            IpcRequest::CancelListen => IpcResponse::ok(&self.voice.cancel_listen().await),
             IpcRequest::VoiceStatus => IpcResponse::ok(&self.voice.status().await),
             IpcRequest::UpdateVoiceConfig { patch } => {
                 IpcResponse::ok(&self.voice.update_config(patch).await)
+            }
+            IpcRequest::SetLiveMode { enabled } => {
+                {
+                    let mut g = self.state.lock().await;
+                    g.lease.update_capabilities(&CapabilityPatch {
+                        live_mode: Some(enabled),
+                        ..Default::default()
+                    });
+                }
+                let st = self.voice.set_live_mode(enabled).await;
+                self.record_audit(
+                    "live_mode",
+                    format!("Harness Live Voice mode set to {enabled}"),
+                    AuditOutcome::Allowed,
+                )
+                .await;
+                IpcResponse::ok(&st)
             }
             IpcRequest::RequestComputerUse {
                 reason,
                 duration_secs,
                 capabilities,
+                preferred_target,
+                nested_spec,
+                renew_session,
             } => {
+                let is_live_req = capabilities.live_mode;
                 let rx = {
                     let mut g = self.state.lock().await;
                     let (_, rx) = g.approvals.enqueue(
                         now_ms(),
-                        reason.clone(),
-                        duration_secs,
-                        capabilities,
+                        EnqueueApproval {
+                            reason: reason.clone(),
+                            duration_secs,
+                            capabilities,
+                            preferred_target,
+                            nested_spec,
+                            renew_session,
+                        },
                         Duration::from_secs(DEFAULT_APPROVAL_TIMEOUT_SECS),
                     );
                     g.audit.record(
                         "request_computer_use",
-                        format!("Pending operator approval: {reason}"),
+                        format!("Pending operator approval ({preferred_target:?}): {reason}"),
                         AuditOutcome::Allowed,
                     );
                     rx
@@ -495,7 +814,11 @@ impl DaemonCore {
                 }
 
                 let voice_st = self.voice.status().await;
-                if voice_st.config.announce_requests && !voice_st.muted {
+                if !is_live_req
+                    && !voice_st.live_mode
+                    && voice_st.config.announce_requests
+                    && !voice_st.muted
+                {
                     let _ = self
                         .voice
                         .speak(format!("Computer use requested: {reason}"), false)
@@ -519,6 +842,71 @@ impl DaemonCore {
                     .start_session(duration_secs, capabilities, reason)
                     .await,
             ),
+            IpcRequest::StartNestedWorkspace {
+                duration_secs,
+                capabilities,
+                reason,
+                spec,
+            } => match self
+                .nested
+                .start_workspace(duration_secs, capabilities, reason, spec)
+                .await
+            {
+                Ok(info) => {
+                    self.record_audit(
+                        "nested_workspace",
+                        format!("Started nested workspace `{}`", info.session_id),
+                        AuditOutcome::Allowed,
+                    )
+                    .await;
+                    IpcResponse::ok(&info)
+                }
+                Err(err) => {
+                    self.record_audit("nested_workspace", format!("{err}"), AuditOutcome::Error)
+                        .await;
+                    IpcResponse::err_msg(format!("{err:#}"))
+                }
+            },
+            IpcRequest::ListNestedWorkspaces => IpcResponse::ok(&self.nested.list().await),
+            IpcRequest::PauseNestedWorkspace { session_id } => {
+                match self.nested.pause_workspace(&session_id).await {
+                    Ok(()) => {
+                        self.record_audit(
+                            "nested_workspace",
+                            format!("Paused `{session_id}`"),
+                            AuditOutcome::Paused,
+                        )
+                        .await;
+                        IpcResponse::ok(&self.publish_snapshot().await)
+                    }
+                    Err(err) => IpcResponse::err_msg(format!("{err:#}")),
+                }
+            }
+            IpcRequest::ResumeNestedWorkspace { session_id } => {
+                match self.nested.resume_workspace(&session_id).await {
+                    Ok(()) => {
+                        self.record_audit(
+                            "nested_workspace",
+                            format!("Resumed `{session_id}`"),
+                            AuditOutcome::Allowed,
+                        )
+                        .await;
+                        IpcResponse::ok(&self.publish_snapshot().await)
+                    }
+                    Err(err) => IpcResponse::err_msg(format!("{err:#}")),
+                }
+            }
+            IpcRequest::StopNestedWorkspace { session_id } => {
+                if self.nested.stop_workspace(&session_id).await {
+                    self.record_audit(
+                        "nested_workspace",
+                        format!("Stopped `{session_id}`"),
+                        AuditOutcome::Allowed,
+                    )
+                    .await;
+                }
+                IpcResponse::ok(&self.publish_snapshot().await)
+            }
             IpcRequest::PauseSession => IpcResponse::ok(&self.pause_session().await),
             IpcRequest::ResumeSession => IpcResponse::ok(&self.resume_session().await),
             IpcRequest::StopSession => IpcResponse::ok(&self.stop_session().await),
@@ -527,8 +915,7 @@ impl DaemonCore {
             }
             IpcRequest::CaptureScreen(cap_req) => {
                 let check = {
-                    let mut g = self.state.lock().await;
-                    g.lease.tick(now_ms());
+                    let g = self.current_state().await;
                     g.lease.state().check_capture(now_ms()).cloned()
                 };
                 if let Err(perm) = check {
@@ -562,8 +949,7 @@ impl DaemonCore {
             }
             IpcRequest::NiriState => {
                 let check = {
-                    let mut g = self.state.lock().await;
-                    g.lease.tick(now_ms());
+                    let g = self.current_state().await;
                     g.lease.state().check_niri_read(now_ms()).cloned()
                 };
                 if let Err(perm) = check {
@@ -586,8 +972,7 @@ impl DaemonCore {
             }
             IpcRequest::NiriAction { action } => {
                 let check = {
-                    let mut g = self.state.lock().await;
-                    g.lease.tick(now_ms());
+                    let g = self.current_state().await;
                     g.lease.state().check_input(now_ms()).cloned()
                 };
                 let caps = match check {
@@ -629,8 +1014,7 @@ impl DaemonCore {
             }
             IpcRequest::AtspiTree(tree_req) => {
                 let check = {
-                    let mut g = self.state.lock().await;
-                    g.lease.tick(now_ms());
+                    let g = self.current_state().await;
                     g.lease.state().check_atspi_read(now_ms()).cloned()
                 };
                 let caps = match check {
@@ -675,8 +1059,7 @@ impl DaemonCore {
             }
             IpcRequest::AtspiAction(act_req) => {
                 let check = {
-                    let mut g = self.state.lock().await;
-                    g.lease.tick(now_ms());
+                    let g = self.current_state().await;
                     g.lease.state().check_atspi_action(now_ms()).cloned()
                 };
                 let caps = match check {
@@ -718,8 +1101,7 @@ impl DaemonCore {
             }
             IpcRequest::MouseAction(mouse_req) => {
                 let check = {
-                    let mut g = self.state.lock().await;
-                    g.lease.tick(now_ms());
+                    let g = self.current_state().await;
                     g.lease.state().check_input(now_ms()).cloned()
                 };
                 let caps = match check {
@@ -757,8 +1139,7 @@ impl DaemonCore {
             }
             IpcRequest::KeyboardAction(kbd_req) => {
                 let check = {
-                    let mut g = self.state.lock().await;
-                    g.lease.tick(now_ms());
+                    let g = self.current_state().await;
                     g.lease.state().check_input(now_ms()).cloned()
                 };
                 let caps = match check {
@@ -801,8 +1182,7 @@ impl DaemonCore {
                 ) {
                     self.state.lock().await.lease.state().is_paused()
                 } else {
-                    let mut g = self.state.lock().await;
-                    g.lease.tick(now_ms());
+                    let g = self.current_state().await;
                     if vc_req.action == VirtualCameraAction::Start
                         && let Err(perm) = g.lease.state().check_virtual_cam(now_ms())
                     {
@@ -969,8 +1349,13 @@ mod tests {
                         allow_atspi: false,
                         allow_input: true,
                         allow_virtual_camera: false,
+                        allow_microphone: false,
+                        live_mode: false,
                         pinned_window_id: None,
                     },
+                    preferred_target: SessionTargetMode::Host,
+                    nested_spec: NestedWorkspaceSpec::default(),
+                    renew_session: None,
                 })
                 .await
                 .map_err(|e| anyhow::anyhow!(e.message))
@@ -981,6 +1366,7 @@ mod tests {
             .call(&IpcRequest::ResolveApproval(ResolveApprovalParams {
                 id: None,
                 approved: true,
+                target: Some(SessionTargetMode::Host),
                 duration_secs: None,
                 capabilities: None,
                 note: None,
@@ -1026,6 +1412,48 @@ mod tests {
             .await
             .map_err(|e| anyhow::anyhow!(e.message))?;
         assert_eq!(stopped_snap.lease, LeaseState::Stopped);
+        core.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_approval_for_a_request_that_is_gone_approves_nothing() -> anyhow::Result<()> {
+        let core = DaemonCore::new(None);
+        core.voice.set_muted(true).await;
+
+        let waiter = {
+            let core = Arc::clone(&core);
+            tokio::spawn(async move {
+                core.handle_ipc(IpcRequest::RequestComputerUse {
+                    reason: "other request".into(),
+                    duration_secs: Some(300),
+                    capabilities: SessionCapabilities::default(),
+                    preferred_target: SessionTargetMode::Host,
+                    nested_spec: NestedWorkspaceSpec::default(),
+                    renew_session: None,
+                })
+                .await
+            })
+        };
+        while core.state.lock().await.approvals.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // The operator approved a request that expired in the meantime.
+        let snap = core
+            .resolve_approval(ResolveApprovalParams {
+                id: Some(uuid::Uuid::now_v7()),
+                approved: true,
+                target: Some(SessionTargetMode::Host),
+                duration_secs: None,
+                capabilities: None,
+                note: None,
+            })
+            .await;
+        assert_eq!(snap.pending_approvals.len(), 1);
+        assert_eq!(snap.lease, LeaseState::Stopped);
+
+        waiter.abort();
         core.shutdown().await;
         Ok(())
     }

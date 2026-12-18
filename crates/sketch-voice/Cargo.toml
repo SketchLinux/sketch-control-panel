@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sketch-core.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

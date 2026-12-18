@@ -9,8 +9,8 @@ pub mod slate;
 pub mod vcam;
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -42,6 +42,8 @@ pub struct DesktopBackend {
     vcam: VirtualCameraController,
     last_views: Arc<RwLock<HashMap<String, CaptureView>>>,
     overlay_visible: Arc<AtomicBool>,
+    /// Processes whose windows are protected like the panel's own windows.
+    guarded_pids: Arc<std::sync::RwLock<Vec<i32>>>,
 }
 
 impl DesktopBackend {
@@ -52,7 +54,35 @@ impl DesktopBackend {
             vcam: VirtualCameraController::new(),
             last_views: Arc::new(RwLock::new(HashMap::new())),
             overlay_visible: Arc::new(AtomicBool::new(false)),
+            guarded_pids: Arc::default(),
         }
+    }
+
+    /// Sets the processes whose windows refuse synthetic input and window actions,
+    /// in addition to the panel's own windows. A nested workspace is one such
+    /// window on the host: its content has its own lease and its own controls.
+    pub fn set_guarded_pids(&self, pids: Vec<i32>) {
+        *self
+            .guarded_pids
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = pids;
+    }
+
+    /// Queries the compositor state and marks every protected window.
+    async fn guarded_state(&self) -> anyhow::Result<NiriStateSnapshot> {
+        let mut state = niri::query_state(self.self_pid).await?;
+        let guarded = self
+            .guarded_pids
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if !guarded.is_empty() {
+            for win in &mut state.windows {
+                win.is_protected_window |= win.pid.is_some_and(|pid| guarded.contains(&pid));
+            }
+            state.focused_window = state.windows.iter().find(|w| w.is_focused).cloned();
+        }
+        Ok(state)
     }
 
     pub fn vcam(&self) -> &VirtualCameraController {
@@ -72,14 +102,14 @@ impl DesktopBackend {
     pub async fn list_outputs_and_windows(
         &self,
     ) -> (Vec<OutputInfo>, Vec<WindowInfo>, Option<String>) {
-        match niri::query_state(self.self_pid).await {
+        match self.guarded_state().await {
             Ok(state) => (state.outputs, state.windows, state.focused_output),
             Err(_) => (Vec::new(), Vec::new(), None),
         }
     }
 
     pub async fn niri_state(&self) -> anyhow::Result<NiriStateSnapshot> {
-        niri::query_state(self.self_pid).await
+        self.guarded_state().await
     }
 
     pub async fn niri_action(
@@ -87,7 +117,11 @@ impl DesktopBackend {
         action: &NiriActionSpec,
         pinned_window_id: Option<u64>,
     ) -> Result<(), PermissionError> {
-        niri::execute_action(action, self.self_pid, pinned_window_id).await
+        let state = self
+            .guarded_state()
+            .await
+            .map_err(|err| PermissionError::geometry(format!("cannot query niri state: {err}")))?;
+        niri::execute_action(action, &state, pinned_window_id).await
     }
 
     pub async fn capture_screen(&self, req: &CaptureRequest) -> anyhow::Result<CaptureResponse> {
@@ -158,7 +192,7 @@ impl DesktopBackend {
         req: &MouseActionRequest,
         pinned_window_id: Option<u64>,
     ) -> Result<String, PermissionError> {
-        let state = niri::query_state(self.self_pid).await.map_err(|err| {
+        let state = self.guarded_state().await.map_err(|err| {
             PermissionError::geometry(format!("cannot query niri geometry: {err}"))
         })?;
 
@@ -235,7 +269,7 @@ impl DesktopBackend {
                 for rect in &protected {
                     if rect.contains(lx, ly) {
                         return Err(PermissionError::geometry(format!(
-                            "pointer coordinate ({lx:.1}, {ly:.1}) on `{output_name}` falls inside a protected sketch-control-panel window (+12px margin)"
+                            "pointer coordinate ({lx:.1}, {ly:.1}) on `{output_name}` falls inside a protected window (sketch-control-panel, or a nested workspace that has its own `session_id`) (+12px margin)"
                         )));
                     }
                 }
@@ -260,7 +294,7 @@ impl DesktopBackend {
             for rect in &protected {
                 if rect.intersects_segment(sx, sy, ltx, lty) {
                     return Err(PermissionError::geometry(format!(
-                        "drag path ({sx:.1}, {sy:.1}) -> ({ltx:.1}, {lty:.1}) crosses a protected sketch-control-panel window (+12px margin)"
+                        "drag path ({sx:.1}, {sy:.1}) -> ({ltx:.1}, {lty:.1}) crosses a protected window (sketch-control-panel, or a nested workspace that has its own `session_id`) (+12px margin)"
                     )));
                 }
             }
@@ -277,7 +311,7 @@ impl DesktopBackend {
                 .is_some_and(|w| w.is_protected_window)
             {
                 return Err(PermissionError::geometry(
-                    "refusing coordinate-free pointer action while a sketch-control-panel window is focused",
+                    "refusing coordinate-free pointer action while a protected window (sketch-control-panel, or a nested workspace that has its own `session_id`) is focused",
                 ));
             }
             if let Some(pin) = &pinned_win
@@ -301,7 +335,8 @@ impl DesktopBackend {
         req: &KeyboardActionRequest,
         pinned_window_id: Option<u64>,
     ) -> Result<String, PermissionError> {
-        let state = niri::query_state(self.self_pid)
+        let state = self
+            .guarded_state()
             .await
             .map_err(|err| PermissionError::geometry(format!("cannot query niri state: {err}")))?;
 
@@ -311,7 +346,7 @@ impl DesktopBackend {
             .is_some_and(|w| w.is_protected_window)
         {
             return Err(PermissionError::geometry(
-                "refusing synthetic keyboard input while a sketch-control-panel window is focused",
+                "refusing synthetic keyboard input while a protected window (sketch-control-panel, or a nested workspace that has its own `session_id`) is focused",
             ));
         }
 
@@ -367,7 +402,8 @@ impl DesktopBackend {
         let Some(pin_id) = pinned_window_id else {
             return Ok(None);
         };
-        let state = niri::query_state(self.self_pid)
+        let state = self
+            .guarded_state()
             .await
             .map_err(|err| PermissionError::geometry(format!("cannot query niri state: {err}")))?;
         let win = state
