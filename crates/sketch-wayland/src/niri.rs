@@ -140,11 +140,16 @@ pub fn is_protected_own_window(
 /// Queries full compositor state from `$NIRI_SOCKET`.
 pub async fn query_state(self_pid: i32) -> anyhow::Result<NiriStateSnapshot> {
     let sock = resolve_niri_socket()?;
-    let ver_ok = send_niri_raw(&sock, &json!("Version")).await?;
-    let out_ok = send_niri_raw(&sock, &json!("Outputs")).await?;
-    let foc_out_ok = send_niri_raw(&sock, &json!("FocusedOutput")).await?;
-    let ws_ok = send_niri_raw(&sock, &json!("Workspaces")).await?;
-    let win_ok = send_niri_raw(&sock, &json!("Windows")).await?;
+    query_state_at(&sock, self_pid).await
+}
+
+/// Queries full compositor state from an explicit `niri` IPC socket path.
+pub async fn query_state_at(sock: &Path, self_pid: i32) -> anyhow::Result<NiriStateSnapshot> {
+    let ver_ok = send_niri_raw(sock, &json!("Version")).await?;
+    let out_ok = send_niri_raw(sock, &json!("Outputs")).await?;
+    let foc_out_ok = send_niri_raw(sock, &json!("FocusedOutput")).await?;
+    let ws_ok = send_niri_raw(sock, &json!("Workspaces")).await?;
+    let win_ok = send_niri_raw(sock, &json!("Windows")).await?;
 
     let version = ver_ok
         .get("Version")
@@ -306,15 +311,12 @@ pub fn protected_rects_for_output(
 }
 
 /// Executes a `niri` compositor action while enforcing protected-window and window-pin rules.
+/// `state` is the current compositor state with its protected windows marked.
 pub async fn execute_action(
     action: &NiriActionSpec,
-    self_pid: i32,
+    state: &NiriStateSnapshot,
     pinned_window_id: Option<u64>,
 ) -> Result<(), PermissionError> {
-    let state = query_state(self_pid)
-        .await
-        .map_err(|err| PermissionError::geometry(format!("cannot query niri state: {err}")))?;
-
     let check_target_id = |id: Option<u64>, verb: &str| -> Result<u64, PermissionError> {
         let target = match id {
             Some(explicit) => state.windows.iter().find(|w| w.id == explicit),
@@ -326,7 +328,7 @@ pub async fn execute_action(
 
         if target.is_protected_window {
             return Err(PermissionError::geometry(format!(
-                "refusing `{verb}` on protected sketch-control-panel window (id={})",
+                "refusing `{verb}` on protected window (sketch-control-panel, or a nested workspace that has its own `session_id`) (id={})",
                 target.id
             )));
         }

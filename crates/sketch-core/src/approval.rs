@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::lease::SessionCapabilities;
+use crate::lease::{SessionCapabilities, SessionTargetMode};
+use crate::types::{NestedWorkspaceInfo, NestedWorkspaceSpec};
 
 /// Default seconds before an unanswered approval prompt expires.
 pub const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 120;
@@ -24,6 +25,27 @@ pub struct ApprovalRequest {
     /// Requested lease duration in seconds; `None` means unlimited.
     pub duration_secs: Option<u64>,
     pub capabilities: SessionCapabilities,
+    /// Target environment requested by the agent (`Host` or `Nested`). The operator can override this at approval time.
+    #[serde(default)]
+    pub preferred_target: SessionTargetMode,
+    /// Optional parameters when approved as a nested `niri` workspace.
+    #[serde(default)]
+    pub nested_spec: NestedWorkspaceSpec,
+    /// Nested workspace the requester already uses. A nested approval gives this
+    /// workspace a new lease when it is still running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew_session: Option<String>,
+}
+
+/// Parameters passed to [`ApprovalManager::enqueue`].
+#[derive(Debug, Clone)]
+pub struct EnqueueApproval {
+    pub reason: String,
+    pub duration_secs: Option<u64>,
+    pub capabilities: SessionCapabilities,
+    pub preferred_target: SessionTargetMode,
+    pub nested_spec: NestedWorkspaceSpec,
+    pub renew_session: Option<String>,
 }
 
 /// Resolution of an [`ApprovalRequest`].
@@ -31,8 +53,12 @@ pub struct ApprovalRequest {
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum ApprovalDecision {
     Approved {
+        #[serde(default)]
+        target: SessionTargetMode,
         duration_secs: Option<u64>,
         capabilities: SessionCapabilities,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nested_workspace: Option<Box<NestedWorkspaceInfo>>,
     },
     Denied {
         note: Option<String>,
@@ -43,6 +69,21 @@ pub enum ApprovalDecision {
 struct PendingEntry {
     request: ApprovalRequest,
     responder: oneshot::Sender<ApprovalDecision>,
+}
+
+/// A request taken out of the queue. It can no longer expire or be resolved a
+/// second time, and the requester still waits for [`ClaimedApproval::respond`].
+pub struct ClaimedApproval {
+    pub request: ApprovalRequest,
+    responder: oneshot::Sender<ApprovalDecision>,
+}
+
+impl ClaimedApproval {
+    /// Sends the decision to the requester. Returns `false` when the requester
+    /// no longer waits for it.
+    pub fn respond(self, decision: ApprovalDecision) -> bool {
+        self.responder.send(decision).is_ok()
+    }
 }
 
 /// Tracks in-flight approval requests and wakes waiting MCP callers.
@@ -59,9 +100,7 @@ impl ApprovalManager {
     pub fn enqueue(
         &mut self,
         now_ms: i64,
-        reason: String,
-        duration_secs: Option<u64>,
-        capabilities: SessionCapabilities,
+        params: EnqueueApproval,
         timeout: Duration,
     ) -> (ApprovalRequest, oneshot::Receiver<ApprovalDecision>) {
         let id = Uuid::now_v7();
@@ -70,9 +109,12 @@ impl ApprovalManager {
             id,
             created_at_ms: now_ms,
             expires_at_ms,
-            reason,
-            duration_secs,
-            capabilities,
+            reason: params.reason,
+            duration_secs: params.duration_secs,
+            capabilities: params.capabilities,
+            preferred_target: params.preferred_target,
+            nested_spec: params.nested_spec,
+            renew_session: params.renew_session,
         };
         let (tx, rx) = oneshot::channel();
         self.entries.insert(
@@ -85,12 +127,9 @@ impl ApprovalManager {
         (request, rx)
     }
 
-    /// Resolves `id`, or the oldest pending request when `id` is `None`.
-    pub fn resolve(
-        &mut self,
-        id: Option<Uuid>,
-        decision: ApprovalDecision,
-    ) -> Option<ApprovalRequest> {
+    /// Takes `id` out of the queue, or the oldest pending request when `id` is
+    /// `None`. Returns `None` when `id` is given and is not pending.
+    pub fn claim(&mut self, id: Option<Uuid>) -> Option<ClaimedApproval> {
         let target_id = match id {
             Some(id) => id,
             None => self
@@ -100,8 +139,22 @@ impl ApprovalManager {
                 .map(|entry| entry.request.id)?,
         };
         let entry = self.entries.remove(&target_id)?;
-        let _ = entry.responder.send(decision);
-        Some(entry.request)
+        Some(ClaimedApproval {
+            request: entry.request,
+            responder: entry.responder,
+        })
+    }
+
+    /// Resolves `id`, or the oldest pending request when `id` is `None`.
+    pub fn resolve(
+        &mut self,
+        id: Option<Uuid>,
+        decision: ApprovalDecision,
+    ) -> Option<ApprovalRequest> {
+        let claimed = self.claim(id)?;
+        let request = claimed.request.clone();
+        claimed.respond(decision);
+        Some(request)
     }
 
     pub fn remove(&mut self, id: Uuid) -> Option<ApprovalRequest> {

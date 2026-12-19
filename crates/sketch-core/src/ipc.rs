@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
-use crate::lease::{CapabilityPatch, PermissionError, SessionCapabilities};
+use crate::lease::{CapabilityPatch, PermissionError, SessionCapabilities, SessionTargetMode};
 use crate::types::*;
 
 /// Maximum IPC JSON frame size in bytes (32 MiB to carry base64 PNG screenshots).
@@ -27,20 +27,50 @@ pub enum IpcRequest {
         interrupt: bool,
     },
     StopSpeaking,
+    Listen(ListenRequest),
+    Converse(ConverseRequest),
+    CancelListen,
     VoiceStatus,
     UpdateVoiceConfig {
         patch: VoiceConfigPatch,
+    },
+    SetLiveMode {
+        enabled: bool,
     },
     RequestComputerUse {
         reason: String,
         duration_secs: Option<u64>,
         capabilities: SessionCapabilities,
+        #[serde(default)]
+        preferred_target: SessionTargetMode,
+        #[serde(default)]
+        nested_spec: NestedWorkspaceSpec,
+        /// Nested workspace the requester already uses; see [`crate::ApprovalRequest::renew_session`].
+        #[serde(default)]
+        renew_session: Option<String>,
     },
     ResolveApproval(ResolveApprovalParams),
     StartSession {
         duration_secs: Option<u64>,
         capabilities: SessionCapabilities,
         reason: Option<String>,
+    },
+    StartNestedWorkspace {
+        duration_secs: Option<u64>,
+        capabilities: SessionCapabilities,
+        reason: Option<String>,
+        #[serde(default)]
+        spec: NestedWorkspaceSpec,
+    },
+    ListNestedWorkspaces,
+    PauseNestedWorkspace {
+        session_id: String,
+    },
+    ResumeNestedWorkspace {
+        session_id: String,
+    },
+    StopNestedWorkspace {
+        session_id: String,
     },
     PauseSession,
     ResumeSession,

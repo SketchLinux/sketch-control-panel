@@ -13,7 +13,7 @@ use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
 use sketch_core::{
     CapabilityPatch, DaemonSnapshot, IpcClient, IpcRequest, LeaseState, ResolveApprovalParams,
-    SessionCapabilities,
+    SessionCapabilities, SessionTargetMode,
 };
 
 use crate::app::Cap;
@@ -26,9 +26,10 @@ const H: f32 = sketch_core::OVERLAY_PILL_HEIGHT as f32;
 enum PillHit {
     Open,
     Cap(Cap),
+    StartQuick,
     PauseResume,
     Stop,
-    Approve(bool),
+    Approve(Option<SessionTargetMode>),
 }
 
 #[to_layer_message]
@@ -126,6 +127,11 @@ fn update(p: &mut Pill, msg: Msg) -> Task<Msg> {
             };
             let req = match h {
                 PillHit::Open => IpcRequest::OpenDashboard,
+                PillHit::StartQuick => IpcRequest::StartSession {
+                    duration_secs: Some(15 * 60),
+                    capabilities: SessionCapabilities::default(),
+                    reason: Some("pill start".into()),
+                },
                 PillHit::Stop => IpcRequest::StopSession,
                 PillHit::PauseResume => match snap.lease {
                     LeaseState::Paused { .. } => IpcRequest::ResumeSession,
@@ -136,9 +142,10 @@ fn update(p: &mut Pill, msg: Msg) -> Task<Msg> {
                     let patch: CapabilityPatch = cap.patch(on);
                     IpcRequest::UpdateCapabilities { patch }
                 }
-                PillHit::Approve(ok) => IpcRequest::ResolveApproval(ResolveApprovalParams {
+                PillHit::Approve(choice) => IpcRequest::ResolveApproval(ResolveApprovalParams {
                     id: snap.pending_approvals.first().map(|a| a.id),
-                    approved: ok,
+                    approved: choice.is_some(),
+                    target: choice,
                     duration_secs: None,
                     capabilities: None,
                     note: None,
@@ -187,16 +194,36 @@ fn r(x: f32, y: f32, w: f32, h: f32) -> Rectangle {
 
 impl PillCanvas<'_> {
     fn regions(&self) -> Vec<(Rectangle, PillHit)> {
-        let mut v = vec![(r(4.0, 4.0, 222.0, H - 8.0), PillHit::Open)];
+        let mut v = vec![(r(4.0, 4.0, 200.0, H - 8.0), PillHit::Open)];
         let Some(s) = self.snap else { return v };
         if !s.pending_approvals.is_empty() {
-            v.push((r(W - 168.0, 9.0, 78.0, H - 18.0), PillHit::Approve(true)));
-            v.push((r(W - 84.0, 9.0, 76.0, H - 18.0), PillHit::Approve(false)));
+            if s.target == SessionTargetMode::Host {
+                v.push((
+                    r(W - 254.0, 9.0, 82.0, H - 18.0),
+                    PillHit::Approve(Some(SessionTargetMode::Nested)),
+                ));
+                v.push((
+                    r(W - 166.0, 9.0, 74.0, H - 18.0),
+                    PillHit::Approve(Some(SessionTargetMode::Host)),
+                ));
+                v.push((r(W - 86.0, 9.0, 78.0, H - 18.0), PillHit::Approve(None)));
+            } else {
+                v.push((
+                    r(W - 168.0, 9.0, 78.0, H - 18.0),
+                    PillHit::Approve(Some(SessionTargetMode::Nested)),
+                ));
+                v.push((r(W - 84.0, 9.0, 76.0, H - 18.0), PillHit::Approve(None)));
+            }
+            return v;
+        }
+        if matches!(s.lease, LeaseState::Stopped) {
+            v.push((r(W - 168.0, 9.0, 78.0, H - 18.0), PillHit::StartQuick));
+            v.push((r(W - 84.0, 9.0, 76.0, H - 18.0), PillHit::Open));
             return v;
         }
         for (i, c) in Cap::ALL.iter().enumerate() {
             v.push((
-                r(232.0 + i as f32 * 32.0, 9.0, 28.0, H - 18.0),
+                r(208.0 + i as f32 * 31.0, 9.0, 27.0, H - 18.0),
                 PillHit::Cap(*c),
             ));
         }
@@ -273,8 +300,15 @@ impl canvas::Program<Msg> for PillCanvas<'_> {
                 );
                 return vec![frame.into_geometry()];
             };
+            let scope = s
+                .workspace_id
+                .as_deref()
+                .map(|id| id.to_uppercase())
+                .unwrap_or_else(|| "AGENT".to_owned());
             let (label, led) = if !s.pending_approvals.is_empty() {
                 ("REQUEST WAITING".to_owned(), ink.hi)
+            } else if s.voice.listening {
+                (format!("{scope} LISTENING"), ink.hi)
             } else {
                 match &s.lease {
                     LeaseState::Active { .. } => {
@@ -282,17 +316,22 @@ impl canvas::Program<Msg> for PillCanvas<'_> {
                             .remaining_seconds
                             .map(|r| format!(" · {}:{:02}", r / 60, r % 60))
                             .unwrap_or_default();
-                        (format!("AGENT ACTIVE{t}"), ink.hi)
+                        let state_tag = if s.target == SessionTargetMode::Nested {
+                            ""
+                        } else {
+                            " ACTIVE"
+                        };
+                        (format!("{scope}{state_tag}{t}"), ink.hi)
                     }
-                    LeaseState::Paused { .. } => ("AGENT PAUSED".to_owned(), ink.ink2),
-                    _ => ("AGENT IDLE".to_owned(), ink.ink3),
+                    LeaseState::Paused { .. } => (format!("{scope} PAUSED"), ink.ink2),
+                    _ => (format!("{scope} IDLE"), ink.ink3),
                 }
             };
-            pen.fill_circle(18.0, H / 2.0, 4.5, led);
+            pen.fill_circle(16.0, H / 2.0, 4.5, led);
             if state.hover == Some(PillHit::Open) {
-                pen.hatch(6.0, 6.0, 218.0, H - 12.0, 7.0, ink.ink3, 0.8);
+                pen.hatch(6.0, 6.0, 196.0, H - 12.0, 7.0, ink.ink3, 0.8);
             }
-            pen.text(30.0, H / 2.0 + 5.0, label, 13.0, FIG, ink.ink, Align::Left);
+            pen.text(27.0, H / 2.0 + 5.0, label, 12.5, FIG, ink.ink, Align::Left);
             let button =
                 |pen: &mut Pen<'_>, x: f32, w: f32, text: &str, strong: bool, hov: bool| {
                     if strong {
@@ -301,7 +340,7 @@ impl canvas::Program<Msg> for PillCanvas<'_> {
                             x + w / 2.0,
                             H / 2.0 + 5.0,
                             text,
-                            13.0,
+                            12.5,
                             LETTER_BOLD,
                             ink.paper,
                             Align::Center,
@@ -315,57 +354,102 @@ impl canvas::Program<Msg> for PillCanvas<'_> {
                             x + w / 2.0,
                             H / 2.0 + 5.0,
                             text,
-                            13.0,
+                            12.5,
                             LETTER_BOLD,
                             ink.ink,
                             Align::Center,
                         );
                     }
                 };
-            if !s.pending_approvals.is_empty() {
+            if let Some(first_req) = s.pending_approvals.first() {
+                if s.target == SessionTargetMode::Host {
+                    let pref = first_req.preferred_target;
+                    button(
+                        &mut pen,
+                        W - 254.0,
+                        82.0,
+                        "NESTED",
+                        pref == SessionTargetMode::Nested,
+                        state.hover == Some(PillHit::Approve(Some(SessionTargetMode::Nested))),
+                    );
+                    button(
+                        &mut pen,
+                        W - 166.0,
+                        74.0,
+                        "HOST",
+                        pref == SessionTargetMode::Host,
+                        state.hover == Some(PillHit::Approve(Some(SessionTargetMode::Host))),
+                    );
+                    button(
+                        &mut pen,
+                        W - 86.0,
+                        78.0,
+                        "DENY",
+                        false,
+                        state.hover == Some(PillHit::Approve(None)),
+                    );
+                } else {
+                    button(
+                        &mut pen,
+                        W - 168.0,
+                        78.0,
+                        "APPROVE",
+                        true,
+                        state.hover == Some(PillHit::Approve(Some(SessionTargetMode::Nested))),
+                    );
+                    button(
+                        &mut pen,
+                        W - 84.0,
+                        76.0,
+                        "DENY",
+                        false,
+                        state.hover == Some(PillHit::Approve(None)),
+                    );
+                }
+            } else if matches!(s.lease, LeaseState::Stopped) {
                 button(
                     &mut pen,
                     W - 168.0,
                     78.0,
-                    "APPROVE",
+                    "START",
                     true,
-                    state.hover == Some(PillHit::Approve(true)),
+                    state.hover == Some(PillHit::StartQuick),
                 );
                 button(
                     &mut pen,
                     W - 84.0,
                     76.0,
-                    "DENY",
+                    "PANEL",
                     false,
-                    state.hover == Some(PillHit::Approve(false)),
+                    state.hover == Some(PillHit::Open),
                 );
             } else {
                 let caps = caps(s);
                 for (i, (cap, tag)) in Cap::ALL
                     .iter()
-                    .zip(["CAP", "A11Y", "IN", "CAM"])
+                    .zip(["CAP", "A11Y", "IN", "CAM", "MIC"])
                     .enumerate()
                 {
                     let on = caps.is_some_and(|c| cap.get(c));
-                    let x = 232.0 + i as f32 * 32.0;
+                    let x = 208.0 + i as f32 * 31.0;
                     let hov = state.hover == Some(PillHit::Cap(*cap));
                     if on {
-                        pen.rect(x, 9.0, 28.0, H - 18.0, ink.hi, if hov { 2.0 } else { 1.3 });
+                        pen.rect(x, 9.0, 27.0, H - 18.0, ink.hi, if hov { 2.0 } else { 1.3 });
                     } else {
                         pen.dashed_rect(
                             x,
                             9.0,
-                            28.0,
+                            27.0,
                             H - 18.0,
                             ink.ink2,
                             if hov { 1.6 } else { 1.0 },
                         );
                     }
                     pen.text(
-                        x + 14.0,
+                        x + 13.5,
                         H / 2.0 + 4.0,
                         tag,
-                        10.0,
+                        9.5,
                         LETTER_BOLD,
                         if on { ink.hi } else { ink.ink2 },
                         Align::Center,

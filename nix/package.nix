@@ -1,6 +1,7 @@
 # Packages and workspace checks built with nixpkgs' rustPlatform.
 {
   lib,
+  callPackage,
   rustPlatform,
   pkg-config,
   makeWrapper,
@@ -12,9 +13,20 @@
   vulkan-loader,
   libGL,
   hwdata,
+  python3,
   python3Packages,
   ffmpeg-headless,
   pipewire,
+  dbus,
+  at-spi2-core,
+  systemd,
+  # Nested workspaces. The workspace uses the `niri` of the session when there
+  # is one; these copies make the package complete without it.
+  niri,
+  xwayland-satellite,
+  # Files of the default speech-to-text model; `null` leaves them out, and
+  # `onnx-asr` then downloads the model at the first use.
+  sttModel ? callPackage ./stt-model.nix { },
   util-linux,
   dosfstools,
   e2fsprogs,
@@ -38,10 +50,17 @@ let
     ];
   };
 
+  sttPython = python3.withPackages (ps: [
+    ps.onnx-asr
+    ps.huggingface-hub
+  ]);
+
   runtimeTools = [
     python3Packages.edge-tts
+    sttPython
     ffmpeg-headless
     pipewire
+    dbus
     # Backup sheet: cloud sign-in and remote checks.
     rclone
     curl
@@ -104,14 +123,28 @@ let
 
       env = {
         SKETCH_COMPILED_EDGE_TTS = "${python3Packages.edge-tts}/bin/edge-tts";
+        SKETCH_COMPILED_STT_PYTHON = "${sttPython}/bin/python3";
         SKETCH_COMPILED_FFMPEG = "${ffmpeg-headless}/bin/ffmpeg";
         SKETCH_COMPILED_PW_PLAY = "${pipewire}/bin/pw-play";
+        SKETCH_COMPILED_PW_RECORD = "${pipewire}/bin/pw-record";
+        SKETCH_COMPILED_CURL = "${curl}/bin/curl";
+        SKETCH_COMPILED_DBUS_DAEMON = "${dbus}/bin/dbus-daemon";
+        SKETCH_COMPILED_BUSCTL = "${systemd}/bin/busctl";
+        SKETCH_COMPILED_NIRI = "${niri}/bin/niri";
+        SKETCH_COMPILED_XWAYLAND_SATELLITE = "${xwayland-satellite}/bin/xwayland-satellite";
+        SKETCH_COMPILED_ATSPI_LAUNCHER = "${at-spi2-core}/libexec/at-spi-bus-launcher";
+        SKETCH_COMPILED_ATSPI_REGISTRYD = "${at-spi2-core}/libexec/at-spi2-registryd";
         SKETCH_PCI_IDS = "${hwdata}/share/hwdata/pci.ids";
         # sketch-backup-helper runs under pkexec with a minimal PATH.
         SKETCH_TOOL_UTIL_LINUX = "${lib.getBin util-linux}";
         SKETCH_TOOL_DOSFSTOOLS = "${lib.getBin dosfstools}";
         SKETCH_TOOL_E2FSPROGS = "${lib.getBin e2fsprogs}";
+      }
+      // lib.optionalAttrs (sttModel != null) {
+        SKETCH_COMPILED_ONNX_ASR_MODEL_DIR = "${sttModel}";
       };
+
+      passthru = { inherit sttModel; };
 
       postInstall = ''
         installShellCompletion --cmd sketchctl \
@@ -138,9 +171,13 @@ let
       '';
 
       postFixup = ''
+        # The two SKETCH_WRAPPER_* variables record what is added here for the
+        # panel itself, so that programs in a nested workspace do not get it.
         wrapProgram "$out/bin/sketch-control-panel" \
           --prefix PATH : "${lib.makeBinPath runtimeTools}" \
-          --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
+          --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
+          --set SKETCH_WRAPPER_PATH "${lib.makeBinPath runtimeTools}" \
+          --set SKETCH_WRAPPER_LD_LIBRARY_PATH "${lib.makeLibraryPath runtimeLibs}"
         wrapProgram "$out/bin/sketch-signin" \
           "''${gappsWrapperArgs[@]}" \
           --prefix PATH : "${lib.makeBinPath [ rclone ]}"

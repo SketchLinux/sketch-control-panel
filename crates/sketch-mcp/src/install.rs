@@ -1,4 +1,4 @@
-//! Registers `sketch-control-panel` with Claude Code, Codex, and Antigravity.
+//! Registers `sketch-control-panel` with Claude Code, Codex, Pi, and Antigravity.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -13,15 +13,18 @@ use sketch_core::SERVER_NAME;
 use tokio::process::Command;
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
-const SERVE_ARGS: [&str; 1] = ["mcp"];
 const CODEX_STARTUP_TIMEOUT_SEC: i64 = 20;
 const CODEX_TOOL_TIMEOUT_SEC: i64 = 300;
+const PI_TOOL_TIMEOUT_SEC: u64 = 300;
+const PI_EXPOSURE_MODE: &str = "deferred";
+const PI_SERVER_DESCRIPTION: &str = "Operator-gated Wayland/niri computer use (host or nested workspaces), AT-SPI accessibility, virtual camera, and live voice";
 
 /// Target coding agent(s) for MCP registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Clients {
     Claude,
     Codex,
+    Pi,
     Antigravity,
     All,
 }
@@ -46,6 +49,7 @@ pub struct InstallEnv {
     pub home: PathBuf,
     pub claude_config_dir: Option<PathBuf>,
     pub codex_home: Option<PathBuf>,
+    pub pi_agent_dir: Option<PathBuf>,
     pub gemini_config_dir: Option<PathBuf>,
     pub path: Option<OsString>,
 }
@@ -57,6 +61,7 @@ impl InstallEnv {
             home: var("HOME").context("HOME is not set")?.into(),
             claude_config_dir: var("CLAUDE_CONFIG_DIR").map(Into::into),
             codex_home: var("CODEX_HOME").map(Into::into),
+            pi_agent_dir: var("PI_CODING_AGENT_DIR").map(Into::into),
             gemini_config_dir: var("GEMINI_CONFIG_DIR").map(Into::into),
             path: var("PATH"),
         })
@@ -70,6 +75,10 @@ impl InstallEnv {
                 fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
             })
     }
+}
+
+fn serve_args_for(client_name: &str) -> [&str; 3] {
+    ["mcp", "--client", client_name]
 }
 
 /// Resolves the running binary, preferring a stable `PATH` entry pointing to the same inode.
@@ -111,6 +120,9 @@ pub async fn install_with_env(
     if matches!(options.clients, Clients::Codex | Clients::All) {
         install_codex(cmd_str, options, env, &mut report)?;
     }
+    if matches!(options.clients, Clients::Pi | Clients::All) {
+        install_pi(cmd_str, options, env, &mut report)?;
+    }
     if matches!(options.clients, Clients::Antigravity | Clients::All) {
         install_antigravity(cmd_str, options, env, &mut report)?;
     }
@@ -123,6 +135,7 @@ async fn install_claude(
     env: &InstallEnv,
     report: &mut InstallReport,
 ) -> anyhow::Result<()> {
+    let args = serve_args_for("claude");
     let config_path = env
         .claude_config_dir
         .as_ref()
@@ -130,16 +143,16 @@ async fn install_claude(
         .join(".claude.json");
 
     let doc = read_json_or_empty(&config_path)?;
-    if json_server_matches(&doc, command) {
+    if json_server_matches(&doc, command, &args) {
         report.notes.push(format!(
-            "Claude Code: {SERVER_NAME} is already registered as `{command} mcp`"
+            "Claude Code: {SERVER_NAME} is already registered as `{command} mcp --client claude`"
         ));
         return Ok(());
     }
 
     if let Some(claude_bin) = env.find_program("claude") {
         report.changes.push(format!(
-            "Claude Code: {} {SERVER_NAME} as `{command} mcp`",
+            "Claude Code: {} {SERVER_NAME} as `{command} mcp --client claude`",
             if options.dry_run {
                 "would register"
             } else {
@@ -173,6 +186,8 @@ async fn install_claude(
                 "--",
                 command,
                 "mcp",
+                "--client",
+                "claude",
             ],
         )
         .await;
@@ -196,7 +211,7 @@ async fn install_claude(
     ));
     if !options.dry_run {
         let mut updated = doc;
-        upsert_json_mcp_server(&mut updated, command)?;
+        upsert_json_mcp_server(&mut updated, command, &args)?;
         atomic_write_json(&config_path, &updated)?;
     }
     Ok(())
@@ -283,6 +298,7 @@ fn install_codex(
 }
 
 fn upsert_codex_toml(doc: &mut DocumentMut, command: &str) -> anyhow::Result<bool> {
+    let expected_args = serve_args_for("codex");
     let servers = doc
         .entry("mcp_servers")
         .or_insert(Item::Table(Table::new()))
@@ -304,7 +320,7 @@ fn upsert_codex_toml(doc: &mut DocumentMut, command: &str) -> anyhow::Result<boo
     let cur_tool = entry.get("tool_timeout_sec").and_then(Item::as_integer);
 
     if cur_cmd == Some(command)
-        && cur_args.as_deref() == Some(&SERVE_ARGS)
+        && cur_args.as_deref() == Some(&expected_args)
         && cur_start == Some(CODEX_STARTUP_TIMEOUT_SEC)
         && cur_tool == Some(CODEX_TOOL_TIMEOUT_SEC)
     {
@@ -312,7 +328,7 @@ fn upsert_codex_toml(doc: &mut DocumentMut, command: &str) -> anyhow::Result<boo
     }
 
     let mut arr = Array::new();
-    for a in SERVE_ARGS {
+    for a in expected_args {
         arr.push(a);
     }
     entry.insert("command", toml_edit::value(command));
@@ -323,6 +339,92 @@ fn upsert_codex_toml(doc: &mut DocumentMut, command: &str) -> anyhow::Result<boo
     );
     entry.insert("tool_timeout_sec", toml_edit::value(CODEX_TOOL_TIMEOUT_SEC));
     Ok(true)
+}
+
+fn install_pi(
+    command: &str,
+    options: &InstallOptions,
+    env: &InstallEnv,
+    report: &mut InstallReport,
+) -> anyhow::Result<()> {
+    let pi_dir = env
+        .pi_agent_dir
+        .clone()
+        .unwrap_or_else(|| env.home.join(".pi").join("agent"));
+    if options.clients == Clients::All
+        && env.pi_agent_dir.is_none()
+        && !env.home.join(".pi").exists()
+        && env.find_program("pi").is_none()
+    {
+        report
+            .notes
+            .push("Pi: skipped (`~/.pi` does not exist and `pi` is not on PATH)".into());
+        return Ok(());
+    }
+
+    let args = serve_args_for("pi");
+    let path = pi_dir.join("mcp.json");
+    let mut doc = read_json_or_empty(&path)?;
+    if pi_server_matches(&doc, command, &args) {
+        report.notes.push(format!(
+            "Pi: {SERVER_NAME} is already registered in {}",
+            path.display()
+        ));
+        return Ok(());
+    }
+
+    report.changes.push(format!(
+        "Pi: {} {SERVER_NAME} in {}",
+        if options.dry_run {
+            "would update"
+        } else {
+            "updated"
+        },
+        path.display()
+    ));
+    if !options.dry_run {
+        upsert_pi_mcp_server(&mut doc, command, &args)?;
+        atomic_write_json(&path, &doc)?;
+    }
+    Ok(())
+}
+
+fn pi_server_matches(doc: &serde_json::Value, command: &str, expected_args: &[&str]) -> bool {
+    if !json_server_matches(doc, command, expected_args) {
+        return false;
+    }
+    let Some(srv) = doc.get("mcpServers").and_then(|s| s.get(SERVER_NAME)) else {
+        return false;
+    };
+    srv.get("exposure").and_then(|v| v.as_str()) == Some(PI_EXPOSURE_MODE)
+        && srv.get("timeout").and_then(|v| v.as_u64()) == Some(PI_TOOL_TIMEOUT_SEC)
+        && srv.get("description").and_then(|v| v.as_str()) == Some(PI_SERVER_DESCRIPTION)
+}
+
+fn upsert_pi_mcp_server(
+    doc: &mut serde_json::Value,
+    command: &str,
+    args: &[&str],
+) -> anyhow::Result<()> {
+    let root = doc
+        .as_object_mut()
+        .context("root of Pi mcp.json configuration must be an object")?;
+    let servers = root
+        .entry("mcpServers")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .context("`mcpServers` must be a JSON object")?;
+    servers.insert(
+        SERVER_NAME.to_owned(),
+        serde_json::json!({
+            "command": command,
+            "args": args,
+            "exposure": PI_EXPOSURE_MODE,
+            "timeout": PI_TOOL_TIMEOUT_SEC,
+            "description": PI_SERVER_DESCRIPTION,
+        }),
+    );
+    Ok(())
 }
 
 fn install_antigravity(
@@ -345,9 +447,10 @@ fn install_antigravity(
         return Ok(());
     }
 
+    let args = serve_args_for("antigravity");
     let path = cfg_dir.join("mcp_config.json");
     let mut doc = read_json_or_empty(&path)?;
-    if json_server_matches(&doc, command) {
+    if json_server_matches(&doc, command, &args) {
         report.notes.push(format!(
             "Antigravity: {SERVER_NAME} is already registered in {}",
             path.display()
@@ -365,7 +468,7 @@ fn install_antigravity(
         path.display()
     ));
     if !options.dry_run {
-        upsert_json_mcp_server(&mut doc, command)?;
+        upsert_json_mcp_server(&mut doc, command, &args)?;
         atomic_write_json(&path, &doc)?;
     }
     Ok(())
@@ -383,7 +486,7 @@ fn read_json_or_empty(path: &Path) -> anyhow::Result<serde_json::Value> {
     serde_json::from_str(&raw).with_context(|| format!("{} is not valid JSON", path.display()))
 }
 
-fn json_server_matches(doc: &serde_json::Value, command: &str) -> bool {
+fn json_server_matches(doc: &serde_json::Value, command: &str, expected_args: &[&str]) -> bool {
     let Some(srv) = doc.get("mcpServers").and_then(|s| s.get(SERVER_NAME)) else {
         return false;
     };
@@ -393,11 +496,15 @@ fn json_server_matches(doc: &serde_json::Value, command: &str) -> bool {
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
         .as_deref()
-        == Some(&SERVE_ARGS);
+        == Some(expected_args);
     cmd_ok && args_ok
 }
 
-fn upsert_json_mcp_server(doc: &mut serde_json::Value, command: &str) -> anyhow::Result<()> {
+fn upsert_json_mcp_server(
+    doc: &mut serde_json::Value,
+    command: &str,
+    args: &[&str],
+) -> anyhow::Result<()> {
     let root = doc
         .as_object_mut()
         .context("root of MCP JSON configuration must be an object")?;
@@ -410,7 +517,7 @@ fn upsert_json_mcp_server(doc: &mut serde_json::Value, command: &str) -> anyhow:
         SERVER_NAME.to_owned(),
         serde_json::json!({
             "command": command,
-            "args": SERVE_ARGS,
+            "args": args,
         }),
     );
     Ok(())
@@ -443,10 +550,11 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn installs_into_claude_codex_and_empty_antigravity_configs() -> anyhow::Result<()> {
+    async fn installs_into_claude_codex_pi_and_empty_antigravity_configs() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let home = tmp.path().to_path_buf();
         fs::create_dir_all(home.join(".codex"))?;
+        fs::create_dir_all(home.join(".pi/agent"))?;
         fs::create_dir_all(home.join(".gemini/config"))?;
         fs::write(home.join(".gemini/config/mcp_config.json"), "")?;
         fs::write(home.join(".claude.json"), "{}")?;
@@ -455,6 +563,7 @@ mod tests {
             home: home.clone(),
             claude_config_dir: None,
             codex_home: None,
+            pi_agent_dir: None,
             gemini_config_dir: None,
             path: None,
         };
@@ -465,11 +574,11 @@ mod tests {
         };
 
         let r1 = install_with_env(&opts, &env).await?;
-        assert_eq!(r1.changes.len(), 3);
+        assert_eq!(r1.changes.len(), 4);
 
         let r2 = install_with_env(&opts, &env).await?;
         assert!(r2.changes.is_empty());
-        assert_eq!(r2.notes.len(), 3);
+        assert_eq!(r2.notes.len(), 4);
 
         let agy: serde_json::Value = serde_json::from_str(&fs::read_to_string(
             home.join(".gemini/config/mcp_config.json"),
@@ -478,6 +587,22 @@ mod tests {
             agy["mcpServers"]["sketch-control-panel"]["command"],
             "/run/current-system/sw/bin/sketchctl"
         );
+        assert_eq!(
+            agy["mcpServers"]["sketch-control-panel"]["args"],
+            serde_json::json!(["mcp", "--client", "antigravity"])
+        );
+
+        let pi: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.join(".pi/agent/mcp.json"))?)?;
+        assert_eq!(
+            pi["mcpServers"]["sketch-control-panel"]["args"],
+            serde_json::json!(["mcp", "--client", "pi"])
+        );
+        assert_eq!(
+            pi["mcpServers"]["sketch-control-panel"]["exposure"],
+            "deferred"
+        );
+        assert_eq!(pi["mcpServers"]["sketch-control-panel"]["timeout"], 300);
         Ok(())
     }
 }

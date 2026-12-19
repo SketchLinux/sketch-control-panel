@@ -149,11 +149,36 @@ in
         type = types.enum [
           "claude"
           "codex"
+          "pi"
           "antigravity"
           "all"
         ];
         default = "all";
         description = "Coding agents to register the `sketch-control-panel` MCP server with.";
+      };
+    };
+
+    nested = {
+      niri = mkOption {
+        type = types.nullOr types.package;
+        default = if config.programs.niri.enable or false then config.programs.niri.package else null;
+        defaultText = lib.literalMD "`programs.niri.package` when `programs.niri` is enabled, else `null`";
+        description = ''
+          The `niri` that runs a nested workspace. With `null`, the panel uses
+          the `niri` of the session `PATH`, then the one in its package.
+        '';
+      };
+
+      xwaylandSatellite = mkOption {
+        type = types.nullOr types.package;
+        default = null;
+        example = literalExpression "pkgs.xwayland-satellite";
+        description = ''
+          The `xwayland-satellite` that gives X11 programs a display in a
+          nested workspace. Set it to the one that agrees with `nested.niri`.
+          With `null`, the panel uses the one of the session `PATH`, then the
+          one in its package.
+        '';
       };
     };
 
@@ -223,6 +248,7 @@ in
         dbus (send, receive) bus=accessibility path=/org/a11y/atspi/** interface=org.freedesktop.DBus.Introspectable,
         unix (connect, receive, send, accept) type=stream peer=(addr="@/tmp/dbus-*"),
         unix (connect, receive, send, accept) type=stream peer=(addr="@/run/user/*/at-spi/*"),
+        unix (connect, receive, send, accept) type=stream peer=(addr="@/run/user/*/sketch-control-panel/nested-*/at-spi/*"),
       '';
     })
 
@@ -235,9 +261,16 @@ in
           "graphical-session.target"
           "pipewire.service"
         ];
-        environment = lib.optionalAttrs (cfg.panel.flakeLock != null) {
-          SKETCH_FLAKE_LOCK = cfg.panel.flakeLock;
-        };
+        environment =
+          lib.optionalAttrs (cfg.panel.flakeLock != null) {
+            SKETCH_FLAKE_LOCK = cfg.panel.flakeLock;
+          }
+          // lib.optionalAttrs (cfg.nested.niri != null) {
+            SKETCH_NIRI_BIN = "${cfg.nested.niri}/bin/niri";
+          }
+          // lib.optionalAttrs (cfg.nested.xwaylandSatellite != null) {
+            SKETCH_XWAYLAND_SATELLITE_BIN = "${cfg.nested.xwaylandSatellite}/bin/xwayland-satellite";
+          };
         serviceConfig = {
           ExecStart = "${cfg.package}/bin/sketch-control-panel --minimized";
           Restart = "on-failure";

@@ -52,6 +52,30 @@ in
       description = "Append screencast-exclusion `layer-rules` for `sketch-control-panel-overlay` when `niri-flake` is active.";
     };
 
+    nested = {
+      niri = mkOption {
+        type = types.nullOr types.package;
+        default = null;
+        defaultText = literalExpression "null";
+        description = ''
+          The `niri` that runs a nested workspace. With `null`, the panel uses
+          the `niri` of the session `PATH`, then the one in its package.
+        '';
+      };
+
+      xwaylandSatellite = mkOption {
+        type = types.nullOr types.package;
+        default = null;
+        example = literalExpression "pkgs.xwayland-satellite";
+        description = ''
+          The `xwayland-satellite` that gives X11 programs a display in a
+          nested workspace. Set it to the one that agrees with `nested.niri`.
+          With `null`, the panel uses the one of the session `PATH`, then the
+          one in its package.
+        '';
+      };
+    };
+
     mcp = {
       enable = mkEnableOption "automatic registration of `sketch-control-panel` with coding agents at login";
 
@@ -59,6 +83,7 @@ in
         type = types.enum [
           "claude"
           "codex"
+          "pi"
           "antigravity"
           "all"
         ];
@@ -95,6 +120,11 @@ in
             ExecStart = "${cfg.package}/bin/sketch-control-panel --minimized";
             Restart = "on-failure";
             RestartSec = 2;
+            Environment =
+              lib.optional (cfg.nested.niri != null) "SKETCH_NIRI_BIN=${cfg.nested.niri}/bin/niri"
+              ++ lib.optional (
+                cfg.nested.xwaylandSatellite != null
+              ) "SKETCH_XWAYLAND_SATELLITE_BIN=${cfg.nested.xwaylandSatellite}/bin/xwayland-satellite";
           };
           Install = {
             WantedBy = [ "graphical-session.target" ];

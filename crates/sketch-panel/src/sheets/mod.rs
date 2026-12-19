@@ -139,6 +139,7 @@ pub fn regions(p: &Panel, layout: &Layout) -> Vec<(Rectangle, Hit)> {
     let mut out: Vec<(Rectangle, Hit)> = SheetId::ALL
         .iter()
         .enumerate()
+        .filter(|(_, s)| p.nested_workspace.is_none() || **s == SheetId::Agent)
         .map(|(i, s)| (layout.nav_box(i), Hit::Sheet(*s)))
         .collect();
     out.extend(v.into_iter().map(|(r, h)| (layout.place(r), h)));
@@ -149,7 +150,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, layout: &Layout) {
     let now = p.now.max(Instant::now());
     pen.progress = progress(p.drawn_at, now, DRAW_IN);
     frame(pen, layout);
-    nav(pen, p.sheet, hover, layout);
+    nav(pen, p.sheet, hover, layout, p.nested_workspace.is_some());
     title_block(pen, p, layout);
     pen.notes_at = layout.notes_at();
     // In landscape both zones share one offset, so one pass draws everything.
@@ -263,12 +264,19 @@ fn frame(pen: &mut Pen<'_>, l: &Layout) {
     }
 }
 
-fn nav(pen: &mut Pen<'_>, current: SheetId, hover: Option<Hit>, l: &Layout) {
+fn nav(pen: &mut Pen<'_>, current: SheetId, hover: Option<Hit>, l: &Layout, nested_only: bool) {
     for (i, s) in SheetId::ALL.iter().enumerate() {
         let y = l.nav_box(i).y;
+        let disabled = nested_only && *s != SheetId::Agent;
         let act = *s == current;
-        let hov = hover == Some(Hit::Sheet(*s));
-        let col = if act { pen.ink.hi } else { pen.ink.ink };
+        let hov = !disabled && hover == Some(Hit::Sheet(*s));
+        let col = if act {
+            pen.ink.hi
+        } else if disabled {
+            pen.ink.ink3
+        } else {
+            pen.ink.ink
+        };
         let frame_col = if act {
             pen.ink.hi
         } else if hov {
@@ -276,7 +284,11 @@ fn nav(pen: &mut Pen<'_>, current: SheetId, hover: Option<Hit>, l: &Layout) {
         } else {
             pen.ink.ink3
         };
-        pen.rect(40.0, y, 52.0, 64.0, frame_col, if act { 1.6 } else { 1.0 });
+        if disabled {
+            pen.dashed_rect(40.0, y, 52.0, 64.0, frame_col, 0.9);
+        } else {
+            pen.rect(40.0, y, 52.0, 64.0, frame_col, if act { 1.6 } else { 1.0 });
+        }
         icon(pen, *s, 54.0, y + 8.0, col);
         let num_col = if act { pen.ink.hi } else { pen.ink.ink2 };
         pen.fig(

@@ -14,8 +14,8 @@ use iced::widget::canvas::{self, Canvas, Event, Geometry};
 use iced::window;
 use iced::{Element, Fill, Rectangle, Renderer, Subscription, Task, Theme};
 use sketch_core::{
-    CapabilityPatch, DaemonSnapshot, LeaseState, ResolveApprovalParams, SessionCapabilities,
-    VirtualCameraAction, VoiceConfigPatch,
+    CapabilityPatch, DaemonSnapshot, LeaseState, NestedWorkspaceSpec, ResolveApprovalParams,
+    SessionCapabilities, SessionTargetMode, VirtualCameraAction, VoiceConfigPatch,
 };
 use sketch_daemon::{DaemonCore, UiSignal};
 use tokio::sync::mpsc;
@@ -94,10 +94,17 @@ pub enum Cap {
     Atspi,
     Input,
     Camera,
+    Microphone,
 }
 
 impl Cap {
-    pub const ALL: [Cap; 4] = [Cap::Capture, Cap::Atspi, Cap::Input, Cap::Camera];
+    pub const ALL: [Cap; 5] = [
+        Cap::Capture,
+        Cap::Atspi,
+        Cap::Input,
+        Cap::Camera,
+        Cap::Microphone,
+    ];
 
     pub fn get(self, c: &SessionCapabilities) -> bool {
         match self {
@@ -105,6 +112,7 @@ impl Cap {
             Cap::Atspi => c.allow_atspi,
             Cap::Input => c.allow_input,
             Cap::Camera => c.allow_virtual_camera,
+            Cap::Microphone => c.allow_microphone,
         }
     }
 
@@ -115,6 +123,7 @@ impl Cap {
             Cap::Atspi => p.allow_atspi = Some(on),
             Cap::Input => p.allow_input = Some(on),
             Cap::Camera => p.allow_virtual_camera = Some(on),
+            Cap::Microphone => p.allow_microphone = Some(on),
         }
         p
     }
@@ -128,12 +137,15 @@ pub const DURATIONS: [Option<u64>; 4] = [Some(15), Some(30), Some(60), None];
 pub enum Hit {
     Sheet(SheetId),
     Duration(usize),
+    StartTarget(SessionTargetMode),
     Start,
     Pause,
     Resume,
     Stop,
     Cap(Cap),
-    Approve(Uuid, bool),
+    /// `Some(mode)` approves in `Host` or `Nested`; `None` denies.
+    Approve(Uuid, Option<SessionTargetMode>),
+    StopNested(usize),
     Mute,
     Camera,
     SchedPick(usize),
@@ -194,11 +206,14 @@ pub struct Boot {
     pub ui_rx: mpsc::UnboundedReceiver<UiSignal>,
     pub socket_path: PathBuf,
     pub minimized: bool,
+    pub nested_workspace: Option<String>,
 }
 
 pub struct Panel {
     core: Arc<DaemonCore>,
     socket_path: PathBuf,
+    pub nested_workspace: Option<String>,
+    pub start_target: SessionTargetMode,
     pub snap: DaemonSnapshot,
     pub pulse: Pulse,
     pub prev_pulse: Pulse,
@@ -210,7 +225,7 @@ pub struct Panel {
     pub drawn_at: Instant,
     pub now: Instant,
     pub duration: usize,
-    pub caps: [Animation<bool>; 4],
+    pub caps: [Animation<bool>; 5],
     pub mute: Animation<bool>,
     pub dark: Animation<bool>,
     pill: Option<Child>,
@@ -240,9 +255,28 @@ impl Panel {
         let pulse = sampler.sample(1.0);
         let anim = |v: bool| Animation::new(v).duration(Duration::from_millis(420));
         let snap = b.core.subscribe().borrow().clone();
+        let is_nested = b.nested_workspace.is_some();
+        let initial_sheet = if is_nested {
+            SheetId::Agent
+        } else {
+            std::env::var("SKETCH_PANEL_SHEET")
+                .ok()
+                .and_then(|v| {
+                    SheetId::ALL
+                        .into_iter()
+                        .find(|s| s.name().eq_ignore_ascii_case(&v))
+                })
+                .unwrap_or(SheetId::Pulse)
+        };
         let mut panel = Self {
             core: b.core,
             socket_path: b.socket_path,
+            nested_workspace: b.nested_workspace,
+            start_target: if is_nested {
+                SessionTargetMode::Nested
+            } else {
+                SessionTargetMode::Host
+            },
             snap,
             prev_pulse: pulse.clone(),
             pulse,
@@ -250,18 +284,11 @@ impl Panel {
             last_sample: now,
             sampled_at: now,
             window: None,
-            sheet: std::env::var("SKETCH_PANEL_SHEET")
-                .ok()
-                .and_then(|v| {
-                    SheetId::ALL
-                        .into_iter()
-                        .find(|s| s.name().eq_ignore_ascii_case(&v))
-                })
-                .unwrap_or(SheetId::Pulse),
+            sheet: initial_sheet,
             drawn_at: now,
             now,
             duration: 1,
-            caps: [anim(true), anim(true), anim(true), anim(false)],
+            caps: [anim(true), anim(true), anim(true), anim(false), anim(false)],
             mute: anim(false),
             dark: Animation::new(false).duration(Duration::from_millis(900)),
             pill: None,
@@ -277,6 +304,7 @@ impl Panel {
             backup_ui: backup_ui::Ui::default(),
             exiting: false,
         };
+        panel.sync_pill();
         let task = if b.minimized {
             Task::none()
         } else {
@@ -449,6 +477,9 @@ impl Panel {
     fn on_hit(&mut self, hit: Hit) -> Task<Message> {
         match hit {
             Hit::Sheet(s) => {
+                if self.nested_workspace.is_some() && s != SheetId::Agent {
+                    return Task::none();
+                }
                 if self.sheet != s {
                     self.sheet = s;
                     self.drawn_at = Instant::now();
@@ -561,12 +592,33 @@ impl Panel {
                 self.duration = i.min(DURATIONS.len() - 1);
                 Task::none()
             }
+            Hit::StartTarget(target) => {
+                if self.nested_workspace.is_none() {
+                    self.start_target = target;
+                }
+                Task::none()
+            }
             Hit::Start => {
                 let secs = DURATIONS[self.duration].map(|m| m * 60);
-                self.act(move |c| async move {
-                    c.start_session(secs, SessionCapabilities::default(), None)
+                if self.nested_workspace.is_none() && self.start_target == SessionTargetMode::Nested
+                {
+                    let core = Arc::clone(&self.core);
+                    self.run("STARTED NESTED WORKSPACE".into(), async move {
+                        core.start_nested_workspace_from_ui(
+                            secs,
+                            SessionCapabilities::default(),
+                            Some("panel start".into()),
+                            NestedWorkspaceSpec::default(),
+                        )
                         .await
-                })
+                        .map(|_| ())
+                    })
+                } else {
+                    self.act(move |c| async move {
+                        c.start_session(secs, SessionCapabilities::default(), None)
+                            .await
+                    })
+                }
             }
             Hit::Pause => self.act(|c| async move { c.pause_session().await }),
             Hit::Resume => self.act(|c| async move { c.resume_session().await }),
@@ -576,15 +628,27 @@ impl Panel {
                 let patch = cap.patch(on);
                 self.act(move |c| async move { c.update_capabilities(patch).await })
             }
-            Hit::Approve(id, approved) => {
+            Hit::Approve(id, choice) => {
                 let params = ResolveApprovalParams {
                     id: Some(id),
-                    approved,
+                    approved: choice.is_some(),
+                    target: choice,
                     duration_secs: None,
                     capabilities: None,
                     note: None,
                 };
                 self.act(move |c| async move { c.resolve_approval(params).await })
+            }
+            Hit::StopNested(idx) => {
+                let Some(ws_id) = self
+                    .snap
+                    .nested_workspaces
+                    .get(idx)
+                    .map(|w| w.session_id.clone())
+                else {
+                    return Task::none();
+                };
+                self.act(move |c| async move { c.stop_nested_workspace_from_ui(ws_id).await })
             }
             Hit::Mute => {
                 let muted = !self.snap.voice.muted;
@@ -671,9 +735,11 @@ impl Panel {
         )
     }
 
-    /// Runs the layer-shell pill as a child process while a session or approval is live.
+    /// Runs the layer-shell pill as a child process while a session or approval is live
+    /// (and keeps the workspace pill mapped inside nested `niri` workspaces).
     fn sync_pill(&mut self) {
-        let want = !matches!(self.snap.lease, LeaseState::Stopped)
+        let want = self.nested_workspace.is_some()
+            || !matches!(self.snap.lease, LeaseState::Stopped)
             || !self.snap.pending_approvals.is_empty();
         if let Some(child) = &mut self.pill
             && let Ok(Some(_)) = child.try_wait()
@@ -718,11 +784,13 @@ impl Panel {
         let mut subs = vec![
             Subscription::run(snapshots).map(|s| Message::Snapshot(Box::new(s))),
             Subscription::run(ui_signals).map(Message::Signal),
-            Subscription::run(tray::commands).map(Message::Tray),
             Subscription::run(crate::appearance::dark_mode).map(Message::Dark),
             window::close_requests().map(Message::CloseRequested),
             window::close_events().map(Message::WindowClosed),
         ];
+        if self.nested_workspace.is_none() {
+            subs.push(Subscription::run(tray::commands).map(Message::Tray));
+        }
         if self.window.is_some() {
             if let Some(every) = self.sheet.refresh_every() {
                 subs.push(iced::time::every(every).map(|_| Message::Refresh));

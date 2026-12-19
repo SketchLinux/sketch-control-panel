@@ -1,7 +1,9 @@
 //! Human-readable terminal tables, durations, and ANSI styling for `sketchctl`.
 
 use crossterm::style::{Color, Stylize};
-use sketch_core::{DaemonSnapshot, LeaseState, OutputInfo, WindowInfo};
+use sketch_core::{
+    DaemonSnapshot, LeaseState, NestedWorkspaceInfo, OutputInfo, SessionTargetMode, WindowInfo,
+};
 
 /// Aligned plain-text table aware of ANSI SGR escape sequences.
 #[derive(Debug, Clone, Default)]
@@ -161,6 +163,14 @@ pub fn status_report(snap: &DaemonSnapshot, color: bool) -> String {
         }
     };
     kv.row(["session".into(), lease_str]);
+    let target_str = match (snap.target, snap.workspace_id.as_deref()) {
+        (SessionTargetMode::Nested, Some(id)) => {
+            paint(&format!("nested ({id})"), Color::Cyan, color)
+        }
+        (SessionTargetMode::Nested, None) => paint("nested", Color::Cyan, color),
+        (SessionTargetMode::Host, _) => "host desktop".into(),
+    };
+    kv.row(["target".into(), target_str]);
     kv.row(["daemon pid".into(), snap.pid.to_string()]);
 
     if let Some(caps) = snap.lease.capabilities() {
@@ -177,6 +187,10 @@ pub fn status_report(snap: &DaemonSnapshot, color: bool) -> String {
             "virtual camera".into(),
             bool_badge(caps.allow_virtual_camera, color),
         ]);
+        kv.row([
+            "microphone stt".into(),
+            bool_badge(caps.allow_microphone, color),
+        ]);
         let pin_str = match caps.pinned_window_id {
             Some(wid) => paint(&format!("window #{wid}"), Color::Cyan, color),
             None => dim("unpinned (all windows)", color),
@@ -184,7 +198,11 @@ pub fn status_report(snap: &DaemonSnapshot, color: bool) -> String {
         kv.row(["window pin".into(), pin_str]);
     }
 
-    let voice_state = if snap.voice.muted {
+    let voice_state = if snap.voice.live_mode {
+        paint("harness-live", Color::Cyan, color)
+    } else if snap.voice.listening {
+        paint("listening", Color::Cyan, color)
+    } else if snap.voice.muted {
         paint("muted", Color::Yellow, color)
     } else if snap.voice.speaking {
         paint("speaking", Color::Green, color)
@@ -232,10 +250,16 @@ pub fn status_report(snap: &DaemonSnapshot, color: bool) -> String {
 
     let mut out = kv.render();
 
+    if !snap.nested_workspaces.is_empty() {
+        out.push('\n');
+        out.push_str(&nested_workspaces_table(&snap.nested_workspaces, color));
+    }
+
     if !snap.pending_approvals.is_empty() {
         out.push('\n');
         let mut ap = Table::new([
             bold("PENDING ID", color),
+            bold("TARGET", color),
             bold("DURATION", color),
             bold("REASON", color),
         ]);
@@ -243,12 +267,54 @@ pub fn status_report(snap: &DaemonSnapshot, color: bool) -> String {
             let dur = req
                 .duration_secs
                 .map_or_else(|| "unlimited".into(), format_duration_secs);
-            ap.row([req.id.to_string(), dur, excerpt(&req.reason, 56)]);
+            let target = match req.preferred_target {
+                SessionTargetMode::Nested => paint("nested", Color::Cyan, color),
+                SessionTargetMode::Host => "host".into(),
+            };
+            ap.row([req.id.to_string(), target, dur, excerpt(&req.reason, 56)]);
         }
         out.push_str(&ap.render());
     }
 
     out
+}
+
+pub fn nested_workspaces_table(workspaces: &[NestedWorkspaceInfo], color: bool) -> String {
+    let mut table = Table::new([
+        bold("NESTED ID", color),
+        bold("LABEL", color),
+        bold("STATE", color),
+        bold("REMAINING", color),
+        bold("PID", color),
+        bold("AUDIO", color),
+        bold("BROWSER PROFILE", color),
+    ]);
+    for ws in workspaces {
+        let state = match ws.lease_status.as_str() {
+            "active" => paint("active", Color::Green, color),
+            "paused" => paint("paused", Color::Yellow, color),
+            other => dim(other, color),
+        };
+        let rem = match ws.remaining_seconds {
+            Some(secs) => format_duration_secs(secs),
+            None if ws.lease_status == "stopped" => "—".into(),
+            None => "unlimited".into(),
+        };
+        table.row([
+            ws.session_id.clone(),
+            ws.label.clone().unwrap_or_else(|| "—".into()),
+            state,
+            rem,
+            ws.compositor_pid.to_string(),
+            if ws.audio_enabled {
+                paint("yes", Color::Green, color)
+            } else {
+                dim("no", color)
+            },
+            excerpt(&ws.browser_profile_dir, 40),
+        ]);
+    }
+    table.render()
 }
 
 pub fn windows_table(windows: &[WindowInfo], color: bool) -> String {

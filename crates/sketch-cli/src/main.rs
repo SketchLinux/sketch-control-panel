@@ -14,8 +14,9 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use crossterm::style::Color;
 use sketch_core::{
-    CapabilityPatch, DaemonSnapshot, IpcClient, IpcRequest, ResolveApprovalParams,
-    SessionCapabilities, VoiceConfigPatch, VoiceStatus,
+    BrowserProfileMode, CapabilityPatch, ClientHarness, ConverseRequest, DaemonSnapshot, IpcClient,
+    IpcRequest, ListenRequest, ListenResponse, NestedWorkspaceInfo, NestedWorkspaceSpec,
+    ResolveApprovalParams, SessionCapabilities, SessionTargetMode, VoiceConfigPatch, VoiceStatus,
 };
 use sketch_daemon::{DaemonCore, bind_ipc_listener, cleanup_socket_file, serve_ipc_loop};
 use sketch_mcp::{Clients, InstallOptions};
@@ -77,11 +78,26 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Start an active computer-use session.
+    /// Start an active computer-use session on the host desktop or in a new nested `niri` workspace.
     Start {
         /// Lease duration in minutes (0 = unlimited).
         #[arg(long, default_value_t = 15)]
         minutes: u64,
+        /// Launch an nested `niri` workspace instead of granting host desktop control.
+        #[arg(long, conflicts_with_all = ["pin_window", "pin_focused"])]
+        nested: bool,
+        /// Optional human-readable label for `--nested` (for example `agent-1` or `browser-check`).
+        #[arg(long, value_name = "LABEL")]
+        label: Option<String>,
+        /// Initial logical window size `WxH` for `--nested` (defaults to `1280x800`).
+        #[arg(long, value_name = "WxH", value_parser = parse_dimensions)]
+        size: Option<[u32; 2]>,
+        /// Named persistent browser profile for `--nested` (defaults to ephemeral per-workspace profile).
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
+        /// Disable PipeWire / PulseAudio socket passthrough inside `--nested`.
+        #[arg(long)]
+        no_audio: bool,
         /// Disable screen capture (`capture_screen`).
         #[arg(long)]
         no_capture: bool,
@@ -94,13 +110,19 @@ enum Commands {
         /// Enable streaming to the `v4l2loopback` virtual camera.
         #[arg(long)]
         virtual_cam: bool,
+        /// Enable PipeWire microphone listening (`listen` / `converse` with speech recognition).
+        #[arg(long)]
+        mic: bool,
+        /// Mark session as running inside a harness native Live Voice call (suppresses duplicate local TTS).
+        #[arg(long)]
+        live_mode: bool,
         /// Pin session to a specific `niri` window ID.
         #[arg(long, conflicts_with = "pin_focused", value_name = "ID")]
         pin_window: Option<u64>,
         /// Pin session to the currently focused `niri` window.
         #[arg(long)]
         pin_focused: bool,
-        /// Print updated daemon snapshot as JSON.
+        /// Print updated daemon snapshot (or nested workspace metadata) as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -119,7 +141,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Toggle an individual capability live (`capture`, `atspi`, `input`, `vcam`, or `voice`).
+    /// Toggle an individual capability live (`capture`, `atspi`, `input`, `vcam`, `mic`, `voice`, or `live`).
     Toggle {
         target: ToggleTarget,
         #[arg(default_value = "toggle")]
@@ -141,6 +163,11 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Manage concurrent nested `niri` workspaces (`list`, `env`, `exec`, `pause`, `resume`, `stop`).
+    Nested {
+        #[command(subcommand)]
+        sub: NestedCommand,
+    },
     /// List open `niri` windows with their IDs and logical bounds.
     Windows {
         #[arg(long)]
@@ -151,12 +178,18 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Approve a pending `request_computer_use` prompt.
+    /// Approve a pending `request_computer_use` prompt (optionally overriding target to `--nested` or `--host`).
     Approve {
         #[arg(long)]
         id: Option<Uuid>,
         #[arg(long)]
         minutes: Option<u64>,
+        /// Approve inside a newly spawned nested `niri` workspace.
+        #[arg(long, conflicts_with = "host")]
+        nested: bool,
+        /// Approve on the live host Wayland desktop.
+        #[arg(long, conflicts_with = "nested")]
+        host: bool,
         #[arg(long)]
         json: bool,
     },
@@ -176,6 +209,45 @@ enum Commands {
         #[arg(long)]
         interrupt: bool,
     },
+    /// Record one spoken utterance via PipeWire + VAD and transcribe it (locally by default).
+    Listen {
+        /// Maximum seconds to wait for speech onset (2..=60).
+        #[arg(long)]
+        timeout_secs: Option<u32>,
+        /// Maximum utterance duration in seconds (5..=180).
+        #[arg(long)]
+        max_duration_secs: Option<u32>,
+        /// Trailing silence duration in milliseconds that ends capture (300..=4000).
+        #[arg(long)]
+        silence_ms: Option<u32>,
+        /// Optional language hint (such as `en`).
+        #[arg(long)]
+        language: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Speak a prompt aloud (waiting for playback) and immediately listen for the operator's spoken reply.
+    Converse {
+        /// Prompt spoken before opening the microphone.
+        prompt: String,
+        /// Interrupt queued speech before speaking `prompt`.
+        #[arg(long)]
+        interrupt: bool,
+        /// Maximum seconds to wait for speech onset (2..=60).
+        #[arg(long)]
+        timeout_secs: Option<u32>,
+        /// Maximum utterance duration in seconds (5..=180).
+        #[arg(long)]
+        max_duration_secs: Option<u32>,
+        /// Trailing silence duration in milliseconds that ends capture (300..=4000).
+        #[arg(long)]
+        silence_ms: Option<u32>,
+        /// Optional language hint (such as `en`).
+        #[arg(long)]
+        language: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Mute, unmute, or toggle neural voice playback.
     Mute {
         #[arg(default_value = "toggle")]
@@ -191,6 +263,9 @@ enum Commands {
     Headless,
     /// Serve MCP over stdio or register `sketchctl mcp` with coding agents.
     Mcp {
+        /// Coding harness specialization when serving MCP over stdio.
+        #[arg(long, value_enum, default_value_t = HarnessChoice::Generic)]
+        client: HarnessChoice,
         #[command(subcommand)]
         sub: Option<McpCommand>,
     },
@@ -201,8 +276,12 @@ enum Commands {
 #[derive(Debug, Subcommand)]
 enum McpCommand {
     /// Serve MCP on standard input and output.
-    Serve,
-    /// Register `sketch-control-panel` with Claude Code, Codex, and Antigravity.
+    Serve {
+        /// Coding harness specialization (`generic`, `claude`, `codex`, `pi`, `antigravity`).
+        #[arg(long, value_enum)]
+        client: Option<HarnessChoice>,
+    },
+    /// Register `sketch-control-panel` with Claude Code, Codex, Pi, and Antigravity.
     Install {
         #[arg(long, value_enum, default_value_t = Clients::All)]
         client: Clients,
@@ -215,13 +294,81 @@ enum McpCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum NestedCommand {
+    /// List running nested `niri` workspaces.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print `export KEY=VALUE` shell lines for a nested workspace (`eval "$(sketchctl nested env)"`).
+    Env {
+        /// Nested workspace ID (defaults to the sole running nested workspace).
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Execute a command with the Wayland, D-Bus and browser-profile environment of a nested workspace.
+    Exec {
+        /// Nested workspace ID (defaults to the sole running nested workspace).
+        #[arg(long)]
+        id: Option<String>,
+        /// Command and arguments to execute inside the nested workspace.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Pause a running nested workspace's lease.
+    Pause {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resume a paused nested workspace's lease.
+    Resume {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop and tear down one nested workspace (or `--all`).
+    Stop {
+        #[arg(conflicts_with = "all")]
+        id: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum HarnessChoice {
+    Generic,
+    Claude,
+    Codex,
+    Pi,
+    Antigravity,
+}
+
+impl HarnessChoice {
+    fn into_core(self) -> ClientHarness {
+        match self {
+            Self::Generic => ClientHarness::Generic,
+            Self::Claude => ClientHarness::Claude,
+            Self::Codex => ClientHarness::Codex,
+            Self::Pi => ClientHarness::Pi,
+            Self::Antigravity => ClientHarness::Antigravity,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ToggleTarget {
     Capture,
     Atspi,
     Input,
     Vcam,
+    Mic,
     Voice,
+    Live,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -295,6 +442,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Headless => {
             let listener = bind_ipc_listener(&socket_path).await?;
             let core = DaemonCore::new(None);
+            core.close_orphaned_workspaces().await;
             eprintln!(
                 "sketchctl headless daemon listening on {}",
                 socket_path.display()
@@ -307,13 +455,19 @@ async fn main() -> anyhow::Result<()> {
             cleanup_socket_file(&socket_path);
             Ok(())
         }
-        Commands::Mcp { sub } => match sub.unwrap_or(McpCommand::Serve) {
-            McpCommand::Serve => sketch_mcp::serve_stdio(Some(&socket_path)).await,
-            McpCommand::Install {
+        Commands::Mcp { client, sub } => match sub {
+            None => {
+                sketch_mcp::serve_stdio_for_harness(Some(&socket_path), client.into_core()).await
+            }
+            Some(McpCommand::Serve { client: sub_client }) => {
+                let harness = sub_client.unwrap_or(client).into_core();
+                sketch_mcp::serve_stdio_for_harness(Some(&socket_path), harness).await
+            }
+            Some(McpCommand::Install {
                 client,
                 command,
                 check,
-            } => {
+            }) => {
                 let cmd_path = match command {
                     Some(p) => p,
                     None => sketch_mcp::default_command()?,
@@ -478,10 +632,17 @@ async fn run_daemon_command(client: &IpcClient, cmd: Commands, color: bool) -> a
         }
         Commands::Start {
             minutes,
+            nested,
+            label,
+            size,
+            profile,
+            no_audio,
             no_capture,
             no_atspi,
             no_input,
             virtual_cam,
+            mic,
+            live_mode,
             pin_window,
             pin_focused,
             json,
@@ -492,15 +653,54 @@ async fn run_daemon_command(client: &IpcClient, cmd: Commands, color: bool) -> a
                 pin_window
             };
             let dur = (minutes > 0).then_some(minutes * 60);
+            let capabilities = SessionCapabilities {
+                allow_capture: !no_capture,
+                allow_atspi: !no_atspi,
+                allow_input: !no_input,
+                allow_virtual_camera: virtual_cam,
+                allow_microphone: mic,
+                live_mode,
+                pinned_window_id,
+            };
+            if nested {
+                let browser_profile = match profile {
+                    Some(name) if !name.trim().is_empty() => BrowserProfileMode::Named {
+                        name: name.trim().to_owned(),
+                    },
+                    _ => BrowserProfileMode::Ephemeral,
+                };
+                let ws: NestedWorkspaceInfo = client
+                    .call(&IpcRequest::StartNestedWorkspace {
+                        duration_secs: dur,
+                        capabilities,
+                        reason: Some("sketchctl start --nested".into()),
+                        spec: NestedWorkspaceSpec {
+                            label,
+                            size,
+                            enable_audio: Some(!no_audio),
+                            browser_profile,
+                        },
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e.message))?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&ws)?);
+                } else {
+                    println!(
+                        "{} started nested workspace {} (pid {}, WAYLAND_DISPLAY={}, run apps with `sketchctl nested exec --id {} -- <cmd>`)",
+                        paint("ok:", Color::Green, color),
+                        paint(&ws.session_id, Color::Cyan, color),
+                        ws.compositor_pid,
+                        ws.wayland_display,
+                        ws.session_id
+                    );
+                }
+                return Ok(());
+            }
+
             let snap = call_snap(IpcRequest::StartSession {
                 duration_secs: dur,
-                capabilities: SessionCapabilities {
-                    allow_capture: !no_capture,
-                    allow_atspi: !no_atspi,
-                    allow_input: !no_input,
-                    allow_virtual_camera: virtual_cam,
-                    pinned_window_id,
-                },
+                capabilities,
                 reason: Some("sketchctl start".into()),
             })
             .await?;
@@ -568,6 +768,31 @@ async fn run_daemon_command(client: &IpcClient, cmd: Commands, color: bool) -> a
                     format!("voice: {}", bool_badge(!snap.voice.muted, color)),
                 );
             }
+            if target == ToggleTarget::Live {
+                let next = state.resolve(cur.voice.live_mode);
+                let _: VoiceStatus = client
+                    .call(&IpcRequest::SetLiveMode { enabled: next })
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e.message))?;
+                if cur.lease.capabilities().is_some() {
+                    let _ = call_snap(IpcRequest::UpdateCapabilities {
+                        patch: CapabilityPatch {
+                            live_mode: Some(next),
+                            ..Default::default()
+                        },
+                    })
+                    .await;
+                }
+                let snap = call_snap(IpcRequest::GetSnapshot).await?;
+                return print_snap_or_line(
+                    &snap,
+                    json,
+                    format!(
+                        "harness live mode: {}",
+                        bool_badge(snap.voice.live_mode, color)
+                    ),
+                );
+            }
 
             let Some(caps) = cur.lease.capabilities() else {
                 bail!("no active or paused session; start one first with `sketchctl start`");
@@ -617,7 +842,18 @@ async fn run_daemon_command(client: &IpcClient, cmd: Commands, color: bool) -> a
                         next,
                     )
                 }
-                ToggleTarget::Voice => bail!("handled above"),
+                ToggleTarget::Mic => {
+                    let next = state.resolve(caps.allow_microphone);
+                    (
+                        "microphone stt",
+                        CapabilityPatch {
+                            allow_microphone: Some(next),
+                            ..Default::default()
+                        },
+                        next,
+                    )
+                }
+                ToggleTarget::Voice | ToggleTarget::Live => bail!("handled above"),
             };
             let snap = call_snap(IpcRequest::UpdateCapabilities { patch }).await?;
             print_snap_or_line(
@@ -655,29 +891,50 @@ async fn run_daemon_command(client: &IpcClient, cmd: Commands, color: bool) -> a
             };
             print_snap_or_line(&snap, json, desc)?;
         }
-        Commands::Approve { id, minutes, json } => {
+        Commands::Nested { sub } => run_nested_command(client, sub, color).await?,
+        Commands::Approve {
+            id,
+            minutes,
+            nested,
+            host,
+            json,
+        } => {
+            let target = if nested {
+                Some(SessionTargetMode::Nested)
+            } else if host {
+                Some(SessionTargetMode::Host)
+            } else {
+                None
+            };
             let snap = call_snap(IpcRequest::ResolveApproval(ResolveApprovalParams {
                 id,
                 approved: true,
+                target,
                 duration_secs: minutes.map(|m| m * 60),
                 capabilities: None,
                 note: None,
             }))
             .await?;
-            let rem = format_remaining(&snap.lease, snap.remaining_seconds);
-            print_snap_or_line(
-                &snap,
-                json,
+            let msg = if nested && let Some(ws) = snap.nested_workspaces.last() {
+                format!(
+                    "Approved in nested workspace {} (pid {})",
+                    paint(&ws.session_id, Color::Cyan, color),
+                    ws.compositor_pid
+                )
+            } else {
+                let rem = format_remaining(&snap.lease, snap.remaining_seconds);
                 format!(
                     "Approved request: session {} ({rem})",
                     lease_badge(&snap.lease, color)
-                ),
-            )?;
+                )
+            };
+            print_snap_or_line(&snap, json, msg)?;
         }
         Commands::Deny { id, note, json } => {
             let snap = call_snap(IpcRequest::ResolveApproval(ResolveApprovalParams {
                 id,
                 approved: false,
+                target: None,
                 duration_secs: None,
                 capabilities: None,
                 note,
@@ -690,7 +947,12 @@ async fn run_daemon_command(client: &IpcClient, cmd: Commands, color: bool) -> a
                 .call(&IpcRequest::Speak { text, interrupt })
                 .await
                 .map_err(|e| anyhow::anyhow!(e.message))?;
-            if st.muted {
+            if st.live_mode {
+                println!(
+                    "{} session is in harness Live Voice mode; local TTS suppressed",
+                    paint("live:", Color::Cyan, color)
+                );
+            } else if st.muted {
                 println!(
                     "{} utterance recorded while muted",
                     paint("muted:", Color::Yellow, color)
@@ -703,6 +965,48 @@ async fn run_daemon_command(client: &IpcClient, cmd: Commands, color: bool) -> a
                     st.queue_depth
                 );
             }
+        }
+        Commands::Listen {
+            timeout_secs,
+            max_duration_secs,
+            silence_ms,
+            language,
+            json,
+        } => {
+            let out: ListenResponse = client
+                .call(&IpcRequest::Listen(ListenRequest {
+                    timeout_secs,
+                    max_duration_secs,
+                    silence_ms,
+                    language,
+                }))
+                .await
+                .map_err(|e| anyhow::anyhow!(e.message))?;
+            print_listen_response(&out, json, color)?;
+        }
+        Commands::Converse {
+            prompt,
+            interrupt,
+            timeout_secs,
+            max_duration_secs,
+            silence_ms,
+            language,
+            json,
+        } => {
+            let out: ListenResponse = client
+                .call(&IpcRequest::Converse(ConverseRequest {
+                    speak: Some(prompt),
+                    interrupt,
+                    listen: ListenRequest {
+                        timeout_secs,
+                        max_duration_secs,
+                        silence_ms,
+                        language,
+                    },
+                }))
+                .await
+                .map_err(|e| anyhow::anyhow!(e.message))?;
+            print_listen_response(&out, json, color)?;
         }
         Commands::Mute { mode } => {
             let cur: VoiceStatus = client
@@ -735,4 +1039,325 @@ async fn run_daemon_command(client: &IpcClient, cmd: Commands, color: bool) -> a
         | Commands::Completions { .. } => bail!("unexpected command in daemon RPC handler"),
     }
     Ok(())
+}
+
+fn parse_dimensions(raw: &str) -> Result<[u32; 2], String> {
+    let (w_str, h_str) = raw
+        .split_once('x')
+        .or_else(|| raw.split_once('X'))
+        .ok_or_else(|| format!("expected `WxH` dimensions (such as `1280x800`), got `{raw}`"))?;
+    let w: u32 = w_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid width `{w_str}`"))?;
+    let h: u32 = h_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid height `{h_str}`"))?;
+    if !(320..=7680).contains(&w) || !(240..=4320).contains(&h) {
+        return Err(format!(
+            "dimensions {w}x{h} out of range (320x240..=7680x4320)"
+        ));
+    }
+    Ok([w, h])
+}
+
+fn print_listen_response(out: &ListenResponse, json: bool, color: bool) -> anyhow::Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(out)?);
+    } else if out.timed_out {
+        println!(
+            "{} no speech detected before timeout",
+            paint("timeout:", Color::Yellow, color)
+        );
+    } else {
+        println!(
+            "{} {} ({} ms, {})",
+            paint("transcript:", Color::Green, color),
+            out.transcript,
+            out.audio_ms,
+            out.backend
+        );
+    }
+    Ok(())
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+async fn resolve_nested_workspace(
+    client: &IpcClient,
+    id: Option<&str>,
+) -> anyhow::Result<NestedWorkspaceInfo> {
+    let list: Vec<NestedWorkspaceInfo> = client
+        .call(&IpcRequest::ListNestedWorkspaces)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.message))?;
+    if list.is_empty() {
+        bail!("no nested `niri` workspaces are running; start one with `sketchctl start --nested`");
+    }
+    if let Some(target) = id {
+        return list
+            .into_iter()
+            .find(|w| w.session_id == target || w.label.as_deref() == Some(target))
+            .with_context(|| format!("nested workspace `{target}` is not running"));
+    }
+    if list.len() == 1
+        && let Some(sole) = list.first().cloned()
+    {
+        return Ok(sole);
+    }
+    let ids: Vec<String> = list.into_iter().map(|w| w.session_id).collect();
+    bail!(
+        "multiple nested workspaces running ({}); specify `--id <ID>`",
+        ids.join(", ")
+    )
+}
+
+async fn run_nested_command(
+    client: &IpcClient,
+    sub: NestedCommand,
+    color: bool,
+) -> anyhow::Result<()> {
+    match sub {
+        NestedCommand::List { json } => {
+            let list: Vec<NestedWorkspaceInfo> = client
+                .call(&IpcRequest::ListNestedWorkspaces)
+                .await
+                .map_err(|e| anyhow::anyhow!(e.message))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else if list.is_empty() {
+                println!("No nested `niri` workspaces running.");
+            } else {
+                print!("{}", render::nested_workspaces_table(&list, color));
+            }
+        }
+        NestedCommand::Env { id } => {
+            let ws = resolve_nested_workspace(client, id.as_deref()).await?;
+            let shim_bin = Path::new(&ws.xdg_runtime_dir).join("bin");
+            let cur_path = std::env::var("PATH").unwrap_or_default();
+            let merged_path = format!("{}:{cur_path}", shim_bin.display());
+            println!(
+                "export XDG_RUNTIME_DIR={}",
+                shell_quote(&ws.xdg_runtime_dir)
+            );
+            println!(
+                "export WAYLAND_DISPLAY={}",
+                shell_quote(&ws.wayland_display)
+            );
+            println!("export NIRI_SOCKET={}", shell_quote(&ws.niri_socket));
+            println!("export SKETCH_SOCKET={}", shell_quote(&ws.daemon_socket));
+            println!(
+                "export DBUS_SESSION_BUS_ADDRESS={}",
+                shell_quote(&ws.dbus_address)
+            );
+            println!("export PATH={}", shell_quote(&merged_path));
+            if let Some(x11) = &ws.x11_display {
+                println!("export DISPLAY={}", shell_quote(x11));
+            } else {
+                println!("unset DISPLAY");
+            }
+        }
+        NestedCommand::Exec { id, command } => {
+            let Some((prog, args)) = command.split_first() else {
+                bail!("provide a command after `--`");
+            };
+            let ws = resolve_nested_workspace(client, id.as_deref()).await?;
+            let shim_bin = Path::new(&ws.xdg_runtime_dir).join("bin");
+            let cur_path = std::env::var_os("PATH").unwrap_or_default();
+            let mut paths = vec![shim_bin];
+            paths.extend(std::env::split_paths(&cur_path));
+            let joined_path = std::env::join_paths(paths).context("cannot construct PATH")?;
+
+            let mut child_cmd = TokioCommand::new(prog);
+            child_cmd
+                .args(args)
+                .env("XDG_RUNTIME_DIR", &ws.xdg_runtime_dir)
+                .env("WAYLAND_DISPLAY", &ws.wayland_display)
+                .env("NIRI_SOCKET", &ws.niri_socket)
+                .env("SKETCH_SOCKET", &ws.daemon_socket)
+                .env("DBUS_SESSION_BUS_ADDRESS", &ws.dbus_address)
+                .env("PATH", joined_path)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit());
+            if let Some(x11) = &ws.x11_display {
+                child_cmd.env("DISPLAY", x11);
+            } else {
+                child_cmd.env_remove("DISPLAY");
+            }
+            let status = child_cmd
+                .status()
+                .await
+                .with_context(|| format!("cannot execute `{prog}` inside `{}`", ws.session_id))?;
+            if !status.success() {
+                std::process::exit(status.code().unwrap_or(1));
+            }
+        }
+        NestedCommand::Pause { id, json } => {
+            let snap: DaemonSnapshot = client
+                .call(&IpcRequest::PauseNestedWorkspace {
+                    session_id: id.clone(),
+                })
+                .await
+                .map_err(|e| anyhow::anyhow!(e.message))?;
+            print_snap_or_line(&snap, json, format!("Paused nested workspace `{id}`."))?;
+        }
+        NestedCommand::Resume { id, json } => {
+            let snap: DaemonSnapshot = client
+                .call(&IpcRequest::ResumeNestedWorkspace {
+                    session_id: id.clone(),
+                })
+                .await
+                .map_err(|e| anyhow::anyhow!(e.message))?;
+            print_snap_or_line(&snap, json, format!("Resumed nested workspace `{id}`."))?;
+        }
+        NestedCommand::Stop { id, all, json } => {
+            if all {
+                let list: Vec<NestedWorkspaceInfo> = client
+                    .call(&IpcRequest::ListNestedWorkspaces)
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e.message))?;
+                let mut snap = client
+                    .call::<DaemonSnapshot>(&IpcRequest::GetSnapshot)
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e.message))?;
+                let count = list.len();
+                for ws in list {
+                    snap = client
+                        .call(&IpcRequest::StopNestedWorkspace {
+                            session_id: ws.session_id,
+                        })
+                        .await
+                        .map_err(|e| anyhow::anyhow!(e.message))?;
+                }
+                print_snap_or_line(&snap, json, format!("Stopped {count} nested workspace(s)."))?;
+            } else {
+                let ws = resolve_nested_workspace(client, id.as_deref()).await?;
+                let snap: DaemonSnapshot = client
+                    .call(&IpcRequest::StopNestedWorkspace {
+                        session_id: ws.session_id.clone(),
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e.message))?;
+                print_snap_or_line(
+                    &snap,
+                    json,
+                    format!("Stopped nested workspace `{}`.", ws.session_id),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_mcp_client_flags_for_serve_and_install() -> anyhow::Result<()> {
+        let cli = Cli::try_parse_from(["sketchctl", "mcp", "--client", "pi"])?;
+        assert!(matches!(
+            cli.command,
+            Commands::Mcp {
+                client: HarnessChoice::Pi,
+                sub: None
+            }
+        ));
+
+        let serve = Cli::try_parse_from(["sketchctl", "mcp", "serve", "--client", "antigravity"])?;
+        assert!(matches!(
+            serve.command,
+            Commands::Mcp {
+                sub: Some(McpCommand::Serve {
+                    client: Some(HarnessChoice::Antigravity)
+                }),
+                ..
+            }
+        ));
+
+        let install_pi = Cli::try_parse_from(["sketchctl", "mcp", "install", "--client", "pi"])?;
+        assert!(matches!(
+            install_pi.command,
+            Commands::Mcp {
+                sub: Some(McpCommand::Install {
+                    client: Clients::Pi,
+                    ..
+                }),
+                ..
+            }
+        ));
+
+        let install_all = Cli::try_parse_from(["sketchctl", "mcp", "install", "--client", "all"])?;
+        assert!(matches!(
+            install_all.command,
+            Commands::Mcp {
+                sub: Some(McpCommand::Install {
+                    client: Clients::All,
+                    ..
+                }),
+                ..
+            }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_nested_start_exec_and_approve_commands() -> anyhow::Result<()> {
+        let start = Cli::try_parse_from([
+            "sketchctl",
+            "start",
+            "--nested",
+            "--label",
+            "agent-2",
+            "--size",
+            "1440x900",
+            "--profile",
+            "qa",
+            "--mic",
+        ])?;
+        assert!(matches!(
+            start.command,
+            Commands::Start {
+                nested: true,
+                size: Some([1440, 900]),
+                mic: true,
+                ..
+            }
+        ));
+
+        let exec = Cli::try_parse_from([
+            "sketchctl",
+            "nested",
+            "exec",
+            "--id",
+            "nested-1",
+            "--",
+            "chromium",
+            "--new-window",
+        ])?;
+        if let Commands::Nested {
+            sub: NestedCommand::Exec { id, command },
+        } = exec.command
+        {
+            assert_eq!(id.as_deref(), Some("nested-1"));
+            assert_eq!(command, vec!["chromium", "--new-window"]);
+        } else {
+            bail!("expected NestedCommand::Exec");
+        }
+
+        let approve = Cli::try_parse_from(["sketchctl", "approve", "--nested"])?;
+        assert!(matches!(
+            approve.command,
+            Commands::Approve {
+                nested: true,
+                host: false,
+                ..
+            }
+        ));
+        Ok(())
+    }
 }
